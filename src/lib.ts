@@ -9,6 +9,24 @@ export const supabase = configured ? createClient(url!, key!, {
 
 export type Project = {
   id: string; title: string; instructions: string | null; created_at: string; created_by: string
+  status: 'active' | 'completed'; completed_at: string | null
+}
+
+// URL pública de la app, incluida la ruta base de GitHub Pages (/twoworkking/).
+export function appUrl() {
+  const base = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`
+  return `${window.location.origin}${base}`
+}
+
+export const inviteUrl = (code: string) => `${appUrl()}?invite=${encodeURIComponent(code)}`
+
+// Guarda el código de invitación mientras la persona se registra o confirma su correo,
+// para no perderlo si Supabase la redirige a otra página.
+const PENDING_KEY = 'twoworkking:pending-invite'
+export const pendingInvite = {
+  get: () => { try { return localStorage.getItem(PENDING_KEY) || '' } catch { return '' } },
+  set: (code: string) => { try { localStorage.setItem(PENDING_KEY, code) } catch { /* sin almacenamiento */ } },
+  clear: () => { try { localStorage.removeItem(PENDING_KEY) } catch { /* sin almacenamiento */ } }
 }
 export type Comment = {
   id: string; project_id: string; user_id: string; body: string; created_at: string

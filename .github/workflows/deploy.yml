@@ -36,6 +36,11 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
 
+      # GitHub Pages sirve 404.html para cualquier ruta inexistente dentro de /twoworkking/.
+      # Copiar la app ahí evita la página 404 de GitHub y deja que la app cargue igual.
+      - name: SPA fallback
+        run: cp dist/index.html dist/404.html
+
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
