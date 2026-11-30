@@ -1,8 +1,8 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
-import { supabase, configured, appUrl, inviteUrl, pendingInvite } from './lib'
-import type { Project, Comment, ProjectFile } from './lib'
+import { supabase, configured, appUrl, inviteUrl, pendingInvite, parseChecklist } from './lib'
+import type { Project, Comment, ProjectFile, InstructionCheck } from './lib'
 import {
   ArrowLeftRight, CheckCircle2, ChevronRight, CircleHelp, CloudUpload, Download, File,
   FileImage, FileText, Film, FolderPlus, Link2, LogOut, MessageSquare, Plus,
@@ -47,6 +47,7 @@ export default function App() {
   const [active, setActive] = useState<Project | null>(null)
   const [comments, setComments] = useState<Comment[]>([])
   const [files, setFiles] = useState<ProjectFile[]>([])
+  const [checks, setChecks] = useState<Set<string>>(new Set())
   const [comment, setComment] = useState('')
   const [projectTitle, setProjectTitle] = useState('')
   const [instructions, setInstructions] = useState('')
@@ -125,9 +126,12 @@ export default function App() {
     setActive(project)
     setNotice('')
 
+    setChecks(new Set())
+
     const [
       { data: c, error: ce },
-      { data: f, error: fe }
+      { data: f, error: fe },
+      { data: k }
     ] = await Promise.all([
       supabase
         .from('comments')
@@ -138,7 +142,12 @@ export default function App() {
         .from('project_files')
         .select('*')
         .eq('project_id', project.id)
-        .order('created_at', { ascending: false })
+        .order('created_at', { ascending: false }),
+      // Si aún no existe la tabla (migración 003 sin ejecutar), la checklist queda sin marcas.
+      supabase
+        .from('instruction_checks')
+        .select('item')
+        .eq('project_id', project.id)
     ])
 
     if (ce || fe) {
@@ -147,6 +156,39 @@ export default function App() {
 
     setComments(c || [])
     setFiles(f || [])
+    setChecks(new Set((k || []).map(r => r.item as string)))
+  }
+
+  async function toggleCheck(item: string) {
+    if (!supabase || !user || !active) return
+
+    const wasChecked = checks.has(item)
+    const apply = (checked: boolean) => setChecks(prev => {
+      const next = new Set(prev)
+      if (checked) next.add(item)
+      else next.delete(item)
+      return next
+    })
+
+    apply(!wasChecked) // se marca al instante; si falla, se revierte
+
+    const { error } = wasChecked
+      ? await supabase
+          .from('instruction_checks')
+          .delete()
+          .eq('project_id', active.id)
+          .eq('item', item)
+      : await supabase
+          .from('instruction_checks')
+          .upsert(
+            { project_id: active.id, item, checked_by: user.id },
+            { onConflict: 'project_id,item', ignoreDuplicates: true }
+          )
+
+    if (error) {
+      apply(wasChecked)
+      setNotice(`No se pudo guardar la marca: ${error.message}`)
+    }
   }
 
   useEffect(() => {
@@ -211,6 +253,23 @@ export default function App() {
               prev.filter(f => f.id !== (payload.old as ProjectFile).id)
             )
           }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'instruction_checks',
+          filter: `project_id=eq.${active.id}`
+        },
+        payload => {
+          setChecks(prev => {
+            const next = new Set(prev)
+            if (payload.eventType === 'INSERT') next.add((payload.new as InstructionCheck).item)
+            if (payload.eventType === 'DELETE') next.delete((payload.old as InstructionCheck).item)
+            return next
+          })
         }
       )
       .subscribe()
@@ -459,6 +518,7 @@ export default function App() {
     await loadProjects()
   }
 
+  const checklist = useMemo(() => parseChecklist(active?.instructions ?? null), [active?.instructions])
   const activeProjects = projects.filter(p => p.status !== 'completed')
   const completedProjects = projects.filter(p => p.status === 'completed')
 
@@ -879,7 +939,29 @@ export default function App() {
                 <div className="instructions-icon"><FileText size={19} /></div>
                 <div>
                   <strong>Instrucciones de revisión</strong>
-                  <p>{active.instructions || 'No se han añadido instrucciones para este proyecto.'}</p>
+                  {checklist.length >= 2 ? (
+                    <>
+                      <span className="checklist-progress">
+                        {checklist.filter(i => checks.has(i)).length} de {checklist.length} revisados
+                      </span>
+                      <ul className="checklist">
+                        {checklist.map(item => (
+                          <li key={item}>
+                            <label className={checks.has(item) ? 'done' : ''}>
+                              <input
+                                type="checkbox"
+                                checked={checks.has(item)}
+                                onChange={() => toggleCheck(item)}
+                              />
+                              <span>{item}</span>
+                            </label>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  ) : (
+                    <p>{active.instructions || 'No se han añadido instrucciones para este proyecto.'}</p>
+                  )}
                 </div>
               </div>
 
@@ -1057,8 +1139,9 @@ export default function App() {
                   rows={4}
                   value={instructions}
                   onChange={e => setInstructions(e.target.value)}
-                  placeholder="¿Qué deben revisar? ¿Qué criterios deben tener en cuenta?"
+                  placeholder={'Escribe un punto por línea para verlos como checklist:\nRevisar ortografía\nComprobar enlaces\nValidar en celular'}
                 />
+                <small className="field-hint">Con dos líneas o más, las instrucciones se muestran como lista de verificación.</small>
               </label>
 
               <button className="primary" disabled={busy}>
