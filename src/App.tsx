@@ -74,9 +74,12 @@ export default function App() {
     setComments(c || []); setFiles(f || [])
   }
 
+  
   useEffect(() => {
-    if (!supabase || !active) return
-    const channel = supabase.channel(`project-${active.id}`)
+    const client = supabase
+    if (!client || !active) return
+
+    const channel = client.channel(`project-${active.id}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'comments', filter: `project_id=eq.${active.id}` }, payload => {
         if (payload.eventType === 'INSERT') setComments(prev => prev.some(c => c.id === (payload.new as Comment).id) ? prev : [...prev, payload.new as Comment])
         if (payload.eventType === 'UPDATE') setComments(prev => prev.map(c => c.id === (payload.new as Comment).id ? payload.new as Comment : c))
@@ -87,8 +90,12 @@ export default function App() {
         if (payload.eventType === 'DELETE') setFiles(prev => prev.filter(f => f.id !== (payload.old as ProjectFile).id))
       })
       .subscribe()
-    return () => { supabase.removeChannel(channel) }
+
+    return () => {
+      client.removeChannel(channel)
+    }
   }, [active?.id])
+
 
   async function authenticate(e: FormEvent) {
     e.preventDefault()
