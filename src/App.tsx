@@ -83,13 +83,15 @@ export default function App() {
       )
     })
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(
-        session?.user
-          ? { id: session.user.id, email: session.user.email }
-          : null
-      )
-      setActive(null)
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      const next = session?.user
+        ? { id: session.user.id, email: session.user.email }
+        : null
+
+      // Renovar el token o volver a la pestaña no debe sacarte del proyecto abierto:
+      // solo se reinicia la vista cuando cambia la persona o se cierra la sesión.
+      setUser(prev => (prev?.id === next?.id ? prev : next))
+      if (event === 'SIGNED_OUT') setActive(null)
     })
 
     return () => listener.subscription.unsubscribe()
@@ -283,8 +285,10 @@ export default function App() {
     const client = supabase
     if (!client || !active) return
 
+    // Nombre único por apertura: Supabase reutiliza un canal con el mismo nombre si el
+    // anterior aún no termina de cerrarse, y añadirle escuchas a ese canal lanza un error.
     const channel = client
-      .channel(`project-${active.id}`)
+      .channel(`project-${active.id}-${crypto.randomUUID()}`)
       .on(
         'postgres_changes',
         {
