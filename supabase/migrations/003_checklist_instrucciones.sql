@@ -33,3 +33,11 @@ exception when duplicate_object then null;
 when others then
   if sqlerrm not like '%already member%' then raise; end if;
 end $$;
+
+-- Para que los cambios en instrucciones y estado del proyecto le aparezcan en vivo a la otra persona.
+do $$ begin
+  alter publication supabase_realtime add table public.projects;
+exception when duplicate_object then null;
+when others then
+  if sqlerrm not like '%already member%' then raise; end if;
+end $$;

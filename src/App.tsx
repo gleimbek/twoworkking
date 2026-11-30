@@ -1,10 +1,10 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
-import { supabase, configured, appUrl, inviteUrl, pendingInvite, parseChecklist } from './lib'
+import { supabase, configured, appUrl, inviteUrl, pendingInvite, parseChecklist, checklistToText } from './lib'
 import type { Project, Comment, ProjectFile, InstructionCheck } from './lib'
 import {
-  ArrowLeftRight, CheckCircle2, ChevronRight, CircleHelp, CloudUpload, Download, File,
+  ArrowDown, ArrowLeftRight, ArrowUp, CheckCircle2, ChevronRight, Pencil, CircleHelp, CloudUpload, Download, File,
   FileImage, FileText, Film, FolderPlus, Link2, LogOut, MessageSquare, Plus,
   RefreshCw, RotateCcw, Send, ShieldCheck, Trash2, Users, X
 } from 'lucide-react'
@@ -48,6 +48,9 @@ export default function App() {
   const [comments, setComments] = useState<Comment[]>([])
   const [files, setFiles] = useState<ProjectFile[]>([])
   const [checks, setChecks] = useState<Set<string>>(new Set())
+  const [editingInstr, setEditingInstr] = useState(false)
+  // original = texto del punto antes de editar, para conservar su marca si se reescribe
+  const [draftItems, setDraftItems] = useState<{ id: string; text: string; original?: string }[]>([])
   const [comment, setComment] = useState('')
   const [projectTitle, setProjectTitle] = useState('')
   const [instructions, setInstructions] = useState('')
@@ -127,6 +130,7 @@ export default function App() {
     setNotice('')
 
     setChecks(new Set())
+    setEditingInstr(false)
 
     const [
       { data: c, error: ce },
@@ -157,6 +161,90 @@ export default function App() {
     setComments(c || [])
     setFiles(f || [])
     setChecks(new Set((k || []).map(r => r.item as string)))
+  }
+
+  function startEditInstructions() {
+    setDraftItems(
+      checklist.length
+        ? checklist.map(text => ({ id: crypto.randomUUID(), text, original: text }))
+        : [{ id: crypto.randomUUID(), text: '' }]
+    )
+    setEditingInstr(true)
+  }
+
+  const updateDraft = (id: string, text: string) =>
+    setDraftItems(prev => prev.map(d => d.id === id ? { ...d, text } : d))
+
+  const removeDraft = (id: string) =>
+    setDraftItems(prev => prev.filter(d => d.id !== id))
+
+  const addDraft = (at: number) =>
+    setDraftItems(prev => [...prev.slice(0, at), { id: crypto.randomUUID(), text: '' }, ...prev.slice(at)])
+
+  const moveDraft = (index: number, dir: -1 | 1) =>
+    setDraftItems(prev => {
+      const next = [...prev]
+      const target = index + dir
+      if (target < 0 || target >= next.length) return prev
+      ;[next[index], next[target]] = [next[target], next[index]]
+      return next
+    })
+
+  async function saveInstructions() {
+    if (!supabase || !user || !active) return
+
+    const cleaned = draftItems
+      .map(d => ({ ...d, text: d.text.trim() }))
+      .filter(d => d.text)
+    const items = Array.from(new Set(cleaned.map(d => d.text)))
+    const text = checklistToText(items)
+
+    setBusy(true)
+    setNotice('')
+
+    const { data, error } = await supabase
+      .from('projects')
+      .update({ instructions: text })
+      .eq('id', active.id)
+      .select()
+      .single()
+
+    if (error) {
+      setBusy(false)
+      setNotice(`No se pudieron guardar las instrucciones: ${error.message}`)
+      return
+    }
+
+    // Un punto marcado que se reescribió conserva su marca con el texto nuevo.
+    const carried = cleaned
+      .filter(d => d.original && d.original !== d.text && checks.has(d.original) && !checks.has(d.text))
+      .map(d => ({ project_id: active.id, item: d.text, checked_by: user.id }))
+    if (carried.length) {
+      await supabase
+        .from('instruction_checks')
+        .upsert(carried, { onConflict: 'project_id,item', ignoreDuplicates: true })
+    }
+
+    // Borra las marcas de puntos que ya no existen.
+    const orphans = Array.from(checks).filter(item => !items.includes(item))
+    if (orphans.length) {
+      await supabase
+        .from('instruction_checks')
+        .delete()
+        .eq('project_id', active.id)
+        .in('item', orphans)
+    }
+
+    setChecks(prev => {
+      const next = new Set(Array.from(prev).filter(item => items.includes(item)))
+      carried.forEach(c => next.add(c.item))
+      return next
+    })
+
+    setActive(data as Project)
+    setProjects(prev => prev.map(p => p.id === active.id ? data as Project : p))
+    setEditingInstr(false)
+    setBusy(false)
   }
 
   async function toggleCheck(item: string) {
@@ -253,6 +341,20 @@ export default function App() {
               prev.filter(f => f.id !== (payload.old as ProjectFile).id)
             )
           }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'projects',
+          filter: `id=eq.${active.id}`
+        },
+        payload => {
+          const updated = payload.new as Project
+          setActive(prev => prev && prev.id === updated.id ? { ...prev, ...updated } : prev)
+          setProjects(prev => prev.map(p => p.id === updated.id ? { ...p, ...updated } : p))
         }
       )
       .on(
@@ -937,9 +1039,59 @@ export default function App() {
 
               <div className="instructions">
                 <div className="instructions-icon"><FileText size={19} /></div>
-                <div>
-                  <strong>Instrucciones de revisión</strong>
-                  {checklist.length >= 2 ? (
+                <div className="instructions-body">
+                  <div className="instructions-head">
+                    <strong>Instrucciones de revisión</strong>
+                    {!editingInstr && (
+                      <button className="text-button" onClick={startEditInstructions}>
+                        <Pencil size={13} /> {checklist.length ? 'Editar' : 'Agregar'}
+                      </button>
+                    )}
+                  </div>
+
+                  {editingInstr ? (
+                    <div className="instr-editor">
+                      {draftItems.map((d, i) => (
+                        <div className="instr-row" key={d.id}>
+                          <span className="instr-num">{i + 1}</span>
+                          <input
+                            value={d.text}
+                            autoFocus={!d.text}
+                            placeholder="Escribe el punto a revisar"
+                            onChange={e => updateDraft(d.id, e.target.value)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                addDraft(i + 1)
+                              }
+                            }}
+                          />
+                          <button className="icon-button" title="Subir" disabled={i === 0} onClick={() => moveDraft(i, -1)}>
+                            <ArrowUp size={15} />
+                          </button>
+                          <button className="icon-button" title="Bajar" disabled={i === draftItems.length - 1} onClick={() => moveDraft(i, 1)}>
+                            <ArrowDown size={15} />
+                          </button>
+                          <button className="icon-button remove" title="Borrar punto" onClick={() => removeDraft(d.id)}>
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      ))}
+
+                      <button className="text-button add-item" onClick={() => addDraft(draftItems.length)}>
+                        <Plus size={14} /> Agregar punto
+                      </button>
+
+                      <div className="instr-actions">
+                        <button className="secondary small" onClick={() => setEditingInstr(false)} disabled={busy}>
+                          Cancelar
+                        </button>
+                        <button className="primary small" onClick={saveInstructions} disabled={busy}>
+                          {busy ? 'Guardando…' : 'Guardar instrucciones'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : checklist.length ? (
                     <>
                       <span className="checklist-progress">
                         {checklist.filter(i => checks.has(i)).length} de {checklist.length} revisados
@@ -960,7 +1112,7 @@ export default function App() {
                       </ul>
                     </>
                   ) : (
-                    <p>{active.instructions || 'No se han añadido instrucciones para este proyecto.'}</p>
+                    <p>No se han añadido instrucciones para este proyecto.</p>
                   )}
                 </div>
               </div>
@@ -1141,7 +1293,7 @@ export default function App() {
                   onChange={e => setInstructions(e.target.value)}
                   placeholder={'Escribe un punto por línea para verlos como checklist:\nRevisar ortografía\nComprobar enlaces\nValidar en celular'}
                 />
-                <small className="field-hint">Con dos líneas o más, las instrucciones se muestran como lista de verificación.</small>
+                <small className="field-hint">Cada línea será un punto de la lista de verificación. Después podrás editarlos.</small>
               </label>
 
               <button className="primary" disabled={busy}>
