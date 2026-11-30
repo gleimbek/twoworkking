@@ -12,6 +12,27 @@ export type Project = {
   status: 'active' | 'completed'; completed_at: string | null
 }
 
+export type InstructionCheck = {
+  project_id: string; item: string; checked_by: string; checked_at: string
+}
+
+// Convierte las instrucciones en puntos de checklist.
+// Cada línea es un punto; una línea que empieza con viñeta y trae varias
+// ("- uno. - dos. - tres.") también se separa en puntos.
+// Quita viñetas comunes al inicio ("-", "*", "•", "1.", "1)", "[ ]", "[x]").
+export function parseChecklist(text: string | null) {
+  if (!text) return []
+  const items = text
+    .split(/\r?\n/)
+    .flatMap(line => /^\s*[-*•]\s/.test(line) ? line.split(/\s+[-*•]\s+/) : [line])
+    .map(line => line.replace(/^\s*(?:[-*•]\s*)?(?:\d+[.)]\s*)?(?:\[[ xX]?\]\s*)?/, '').trim())
+    .filter(Boolean)
+  return Array.from(new Set(items))
+}
+
+// Texto que se guarda al editar: un punto por línea.
+export const checklistToText = (items: string[]) => items.map(i => `- ${i}`).join('\n')
+
 // URL pública de la app, incluida la ruta base de GitHub Pages (/twoworkking/).
 export function appUrl() {
   const base = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`

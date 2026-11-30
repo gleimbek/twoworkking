@@ -27,7 +27,7 @@ Aplicación web progresiva (PWA) para que dos personas compartan proyectos, suba
 4. En Authentication → URL Configuration:
    - **Site URL:** `https://gleimbek.github.io/twoworkking/` (con `/twoworkking/` al final; sin esa ruta, el correo de confirmación lleva a una página 404 de GitHub).
    - **Redirect URLs:** añade `https://gleimbek.github.io/twoworkking/**` y `http://localhost:5173/**`. La app pide volver a la URL de la invitación después de confirmar el correo, y Supabase solo lo permite si la dirección está en esta lista.
-   - Si ya tenías la base de datos creada antes de la función de proyectos terminados/eliminados, ejecuta una vez `supabase/migrations/002_estado_y_eliminar_proyectos.sql` en el SQL Editor.
+   - Si ya tenías la base de datos creada antes de la función de proyectos terminados/eliminados, ejecuta una vez `supabase/migrations/002_estado_y_eliminar_proyectos.sql` y después `supabase/migrations/003_checklist_instrucciones.sql` en el SQL Editor.
 5. Para probar sin confirmar correo, puedes desactivar temporalmente la confirmación de email en Authentication → Providers → Email. Para producción, es recomendable mantenerla activada.
 
 El esquema aplica Row Level Security (RLS), limita cada proyecto a dos participantes y mantiene el bucket de archivos privado. Revisa las políticas y límites de almacenamiento de tu proyecto antes de usar datos sensibles o publicar a escala.
