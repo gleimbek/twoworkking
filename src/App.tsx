@@ -1,13 +1,32 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
-import { supabase, configured } from './lib'
+import { supabase, configured, appUrl, inviteUrl, pendingInvite } from './lib'
 import type { Project, Comment, ProjectFile } from './lib'
 import {
-  ArrowLeftRight, ChevronRight, CircleHelp, CloudUpload, Download, File,
+  ArrowLeftRight, CheckCircle2, ChevronRight, CircleHelp, CloudUpload, Download, File,
   FileImage, FileText, Film, FolderPlus, Link2, LogOut, MessageSquare, Plus,
-  RefreshCw, Send, ShieldCheck, Users, X
+  RefreshCw, RotateCcw, Send, ShieldCheck, Trash2, Users, X
 } from 'lucide-react'
+
+// Acepta un código suelto, "?invite=código" o el enlace completo.
+function extractInviteCode(raw: string) {
+  const value = raw.trim()
+  try {
+    return new URL(value).searchParams.get('invite') || ''
+  } catch {
+    const query = value.startsWith('?') ? value.slice(1) : value
+    return new URLSearchParams(query).get('invite') || (value.includes('=') ? '' : value)
+  }
+}
+
+// Quita ?invite= de la barra de direcciones sin recargar.
+function clearInviteFromUrl() {
+  const url = new URL(window.location.href)
+  if (!url.searchParams.has('invite')) return
+  url.searchParams.delete('invite')
+  window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+}
 
 type SessionUser = { id: string; email?: string }
 
@@ -85,7 +104,7 @@ export default function App() {
 
     const { data, error } = await supabase
       .from('project_members')
-      .select('project:projects(id,title,instructions,created_at,created_by)')
+      .select('project:projects(id,title,instructions,created_at,created_by,status,completed_at)')
 
     if (error) {
       setNotice(error.message)
@@ -210,7 +229,14 @@ export default function App() {
 
     const result =
       authMode === 'signup'
-        ? await supabase.auth.signUp({ email, password })
+        ? await supabase.auth.signUp({
+            email,
+            password,
+            // El correo de confirmación vuelve a la app (con /twoworkking/) y conserva la invitación.
+            options: {
+              emailRedirectTo: pendingInvite.get() ? inviteUrl(pendingInvite.get()) : appUrl()
+            }
+          })
         : await supabase.auth.signInWithPassword({ email, password })
 
     setBusy(false)
@@ -284,12 +310,7 @@ export default function App() {
     const code = String(data)
     setInviteCode(code)
 
-    const baseUrl = import.meta.env.BASE_URL.endsWith('/')
-      ? import.meta.env.BASE_URL
-      : `${import.meta.env.BASE_URL}/`
-
-    const invitationUrl =
-      `${window.location.origin}${baseUrl}?invite=${encodeURIComponent(code)}`
+    const invitationUrl = inviteUrl(code)
 
     try {
       if (navigator.clipboard) {
@@ -303,27 +324,8 @@ export default function App() {
     }
   }
 
-  async function joinInvite(e: FormEvent) {
-    e.preventDefault()
-
-    if (!supabase || !inviteInput.trim()) return
-
-    let code = inviteInput.trim()
-
-    // Acepta tanto el código como el enlace completo de invitación.
-    try {
-      const parsedUrl = new URL(code)
-      code = parsedUrl.searchParams.get('invite') || code
-    } catch {
-      const query = code.startsWith('?') ? code.slice(1) : code
-      const params = new URLSearchParams(query)
-      code = params.get('invite') || code
-    }
-
-    if (!code || code === inviteInput.trim() && code.includes('://')) {
-      setInviteMessage('No se encontró un código válido en el enlace.')
-      return
-    }
+  async function joinWithCode(code: string) {
+    if (!supabase) return
 
     setBusy(true)
     setInviteMessage('')
@@ -334,25 +336,131 @@ export default function App() {
     )
 
     setBusy(false)
+    pendingInvite.clear()
+    clearInviteFromUrl()
 
     if (error) {
       setInviteMessage(error.message)
+      setInviteInput(code)
     } else {
       setInviteMessage('Te has unido al proyecto.')
       setInviteInput('')
       await loadProjects()
 
-      const project = data as any
+      const project = data as Project | null
       if (project?.id) {
         openProject(project)
       }
     }
   }
 
+  async function joinInvite(e: FormEvent) {
+    e.preventDefault()
+
+    const code = extractInviteCode(inviteInput)
+    if (!code) {
+      setInviteMessage('No se encontró un código válido en el enlace.')
+      return
+    }
+
+    await joinWithCode(code)
+  }
+
+  // Al abrir un enlace de invitación, guarda el código para usarlo después del login.
   useEffect(() => {
     const code = new URLSearchParams(window.location.search).get('invite')
-    if (code) setInviteInput(code)
+    if (code) {
+      pendingInvite.set(code)
+      setInviteInput(code)
+    }
   }, [])
+
+  // En cuanto hay sesión y una invitación pendiente, se une automáticamente.
+  useEffect(() => {
+    if (!user) return
+    const code = pendingInvite.get()
+    if (!code) return
+    pendingInvite.clear() // evita un segundo intento con el mismo código de un solo uso
+    joinWithCode(code)
+  }, [user?.id])
+
+  async function setProjectStatus(project: Project, status: Project['status']) {
+    if (!supabase) return
+
+    setBusy(true)
+    setNotice('')
+
+    const { data, error } = await supabase
+      .from('projects')
+      .update({
+        status,
+        completed_at: status === 'completed' ? new Date().toISOString() : null
+      })
+      .eq('id', project.id)
+      .select()
+      .single()
+
+    setBusy(false)
+
+    if (error) {
+      setNotice(error.message)
+      return
+    }
+
+    setActive(data as Project)
+    await loadProjects()
+  }
+
+  async function deleteProject(project: Project) {
+    if (!supabase || !user) return
+
+    const ok = window.confirm(
+      `¿Eliminar "${project.title}"?\n\nSe borrarán para ambos participantes los archivos, comentarios e invitaciones. Esta acción no se puede deshacer.`
+    )
+    if (!ok) return
+
+    setBusy(true)
+    setNotice('')
+
+    // Primero los archivos del bucket; los registros se borran en cascada con el proyecto.
+    const { data: rows } = await supabase
+      .from('project_files')
+      .select('storage_path')
+      .eq('project_id', project.id)
+
+    const paths = (rows || []).map(r => r.storage_path as string)
+    if (paths.length) {
+      const { error: storageError } = await supabase.storage
+        .from('project-files')
+        .remove(paths)
+
+      if (storageError) {
+        setBusy(false)
+        setNotice(`No se pudieron borrar los archivos: ${storageError.message}`)
+        return
+      }
+    }
+
+    const { error } = await supabase
+      .from('projects')
+      .delete()
+      .eq('id', project.id)
+
+    setBusy(false)
+
+    if (error) {
+      setNotice(error.message)
+      return
+    }
+
+    setActive(null)
+    setInviteCode('')
+    setInviteMessage('')
+    await loadProjects()
+  }
+
+  const activeProjects = projects.filter(p => p.status !== 'completed')
+  const completedProjects = projects.filter(p => p.status === 'completed')
 
   async function sendComment(e: FormEvent) {
     e.preventDefault()
@@ -481,6 +589,12 @@ export default function App() {
           <h2>{authMode === 'login' ? 'Bienvenido de nuevo' : 'Crear cuenta'}</h2>
           <p className="muted">Accede a tus proyectos compartidos y trabaja en tiempo real.</p>
 
+          {inviteInput && (
+            <p className="notice">
+              Te invitaron a un proyecto. Inicia sesión o crea una cuenta y te unirás automáticamente.
+            </p>
+          )}
+
           <form onSubmit={authenticate} className="stack">
             <label>
               Correo electrónico
@@ -577,7 +691,7 @@ export default function App() {
         </div>
 
         <div className="project-list">
-          {projects.map(p => (
+          {activeProjects.map(p => (
             <button
               key={p.id}
               className={`project-link ${active?.id === p.id ? 'selected' : ''}`}
@@ -589,10 +703,33 @@ export default function App() {
             </button>
           ))}
 
-          {!projects.length && (
-            <p className="empty-small">Todavía no tienes proyectos.</p>
+          {!activeProjects.length && (
+            <p className="empty-small">
+              {completedProjects.length ? 'No tienes proyectos en curso.' : 'Todavía no tienes proyectos.'}
+            </p>
           )}
         </div>
+
+        {completedProjects.length > 0 && (
+          <>
+            <div className="sidebar-heading">
+              <span>TERMINADOS</span>
+            </div>
+            <div className="project-list">
+              {completedProjects.map(p => (
+                <button
+                  key={p.id}
+                  className={`project-link completed ${active?.id === p.id ? 'selected' : ''}`}
+                  onClick={() => openProject(p)}
+                >
+                  <CheckCircle2 size={13} className="project-check" />
+                  <span>{p.title}</span>
+                  <ChevronRight size={15} />
+                </button>
+              ))}
+            </div>
+          </>
+        )}
 
         <button className="outline full" onClick={() => setShowNew(true)}>
           <FolderPlus size={17} /> Crear proyecto
@@ -689,13 +826,53 @@ export default function App() {
 
               <div className="project-title-row">
                 <div>
-                  <div className="eyebrow">ESPACIO COMPARTIDO</div>
+                  <div className="eyebrow">
+                    {active.status === 'completed' ? 'PROYECTO TERMINADO' : 'ESPACIO COMPARTIDO'}
+                  </div>
                   <h2>{active.title}</h2>
+                  {active.status === 'completed' && active.completed_at && (
+                    <span className="completed-badge">
+                      <CheckCircle2 size={13} /> Terminado el {new Date(active.completed_at).toLocaleDateString()}
+                    </span>
+                  )}
                 </div>
 
-                <button className="secondary" onClick={makeInvite} disabled={busy}>
-                  <Users size={17} /> Invitar participante
-                </button>
+                <div className="project-actions">
+                  {active.status !== 'completed' && (
+                    <button className="secondary" onClick={makeInvite} disabled={busy}>
+                      <Users size={17} /> Invitar participante
+                    </button>
+                  )}
+
+                  {active.status === 'completed' ? (
+                    <button
+                      className="secondary"
+                      onClick={() => setProjectStatus(active, 'active')}
+                      disabled={busy}
+                    >
+                      <RotateCcw size={17} /> Reabrir
+                    </button>
+                  ) : (
+                    <button
+                      className="secondary"
+                      onClick={() => setProjectStatus(active, 'completed')}
+                      disabled={busy}
+                    >
+                      <CheckCircle2 size={17} /> Marcar como terminado
+                    </button>
+                  )}
+
+                  {active.created_by === user.id && (
+                    <button
+                      className="danger"
+                      onClick={() => deleteProject(active)}
+                      disabled={busy}
+                      title="Solo quien creó el proyecto puede eliminarlo"
+                    >
+                      <Trash2 size={17} /> Eliminar
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="instructions">
@@ -713,12 +890,7 @@ export default function App() {
                     <button
                       className="text-button"
                       onClick={async () => {
-                        const baseUrl = import.meta.env.BASE_URL.endsWith('/')
-                          ? import.meta.env.BASE_URL
-                          : `${import.meta.env.BASE_URL}/`
-
-                        const invitationUrl =
-                          `${window.location.origin}${baseUrl}?invite=${encodeURIComponent(inviteCode)}`
+                        const invitationUrl = inviteUrl(inviteCode)
 
                         try {
                           await navigator.clipboard.writeText(invitationUrl)

@@ -8,7 +8,9 @@ create table if not exists public.projects (
   title text not null check (char_length(title) between 1 and 140),
   instructions text,
   created_by uuid not null references auth.users(id) on delete cascade,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  status text not null default 'active' check (status in ('active', 'completed')),
+  completed_at timestamptz
 );
 
 create table if not exists public.project_members (
@@ -68,6 +70,8 @@ drop policy if exists "authenticated create projects" on public.projects;
 create policy "authenticated create projects" on public.projects for insert to authenticated with check (created_by = auth.uid());
 drop policy if exists "members update projects" on public.projects;
 create policy "members update projects" on public.projects for update to authenticated using (public.is_project_member(id)) with check (public.is_project_member(id));
+drop policy if exists "creator deletes projects" on public.projects;
+create policy "creator deletes projects" on public.projects for delete to authenticated using (created_by = auth.uid());
 
 drop policy if exists "members read memberships" on public.project_members;
 create policy "members read memberships" on public.project_members for select to authenticated using (public.is_project_member(project_id) or user_id = auth.uid());
@@ -133,6 +137,12 @@ using (bucket_id = 'project-files' and public.is_project_member(((storage.folder
 drop policy if exists "file owner can delete files" on storage.objects;
 create policy "file owner can delete files" on storage.objects for delete to authenticated
 using (bucket_id = 'project-files' and owner_id = auth.uid()::text);
+drop policy if exists "project creator can delete project files" on storage.objects;
+create policy "project creator can delete project files" on storage.objects for delete to authenticated
+using (bucket_id = 'project-files' and exists (
+  select 1 from public.projects p
+  where p.id = ((storage.foldername(name))[1])::uuid and p.created_by = auth.uid()
+));
 
 -- Habilita cambios en tiempo real para las tablas colaborativas.
 do $$ begin
