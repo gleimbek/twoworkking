@@ -25,13 +25,28 @@ export function parseChecklist(text: string | null) {
   const items = text
     .split(/\r?\n/)
     .flatMap(line => /^\s*[-*•]\s/.test(line) ? line.split(/\s+[-*•]\s+/) : [line])
-    .map(line => line.replace(/^\s*(?:[-*•]\s*)?(?:\d+[.)]\s*)?(?:\[[ xX]?\]\s*)?/, '').trim())
+    // La viñeta exige un espacio después, para no confundir "*cursiva*" con una viñeta.
+    .map(line => line.replace(/^\s*(?:[-*•]\s+)?(?:\d+[.)]\s+)?(?:\[[ xX]?\]\s*)?/, '').trim())
     .filter(Boolean)
   return Array.from(new Set(items))
 }
 
 // Texto que se guarda al editar: un punto por línea.
 export const checklistToText = (items: string[]) => items.map(i => `- ${i}`).join('\n')
+
+// Un punto puede llevar al final la dirección del sitio a revisar: "Revisar menú https://sitio.com".
+const TRAILING_URL = /\s+(https?:\/\/\S+)$/i
+export function splitItemUrl(item: string) {
+  const match = item.match(TRAILING_URL)
+  return match
+    ? { text: item.slice(0, match.index).trim(), url: match[1] }
+    : { text: item, url: '' }
+}
+export const joinItemUrl = (text: string, url: string) => {
+  const cleanUrl = url.trim()
+  const fullUrl = cleanUrl && !/^https?:\/\//i.test(cleanUrl) ? `https://${cleanUrl}` : cleanUrl
+  return [text.trim(), fullUrl].filter(Boolean).join(' ')
+}
 
 // URL pública de la app, incluida la ruta base de GitHub Pages (/twoworkking/).
 export function appUrl() {
