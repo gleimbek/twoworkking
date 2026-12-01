@@ -2,6 +2,7 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
 import './styles.css'
+import { L } from './i18n'
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(console.error))
@@ -34,10 +35,10 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { err
     return (
       <main className="auth-wrap">
         <section className="auth-card">
-          <h2>Algo salió mal</h2>
-          <p className="muted">La aplicación encontró un error. Recarga para continuar; tus proyectos están guardados.</p>
+          <h2>{L('Something went wrong', 'Algo salió mal')}</h2>
+          <p className="muted">{L('The app ran into an error. Reload to continue; your projects are saved.', 'La aplicación encontró un error. Recarga para continuar; tus proyectos están guardados.')}</p>
           <pre className="error-detail">{this.state.error.message}</pre>
-          <button className="primary full" onClick={hardReload}>Recargar aplicación</button>
+          <button className="primary full" onClick={hardReload}>{L('Reload app', 'Recargar aplicación')}</button>
         </section>
       </main>
     )

@@ -26,3 +26,4 @@
 a.icon-button{text-decoration:none}.top-actions a.help{color:#16845c}.top-actions a.help:hover{background:#e7f6ef}
 @media(max-width:650px){.studio-credit.in-sidebar{padding-top:12px}.studio-credit.in-sidebar small{display:none}.top-actions .help{display:grid}}
 @media(min-width:651px){.sidebar{position:sticky;top:0;height:100vh;overflow-y:auto}}
+.lang-toggle{display:inline-flex;border:1px solid #d8dfeb;border-radius:8px;overflow:hidden;background:#fff}.lang-toggle button{border:0;background:transparent;color:#61708a;font-size:10px;font-weight:800;letter-spacing:.5px;padding:6px 9px;cursor:pointer}.lang-toggle button+button{border-left:1px solid #d8dfeb}.lang-toggle button.on{background:#167b57;color:#fff}.lang-toggle button:not(.on):hover{background:#f0f4f8}.auth-lang{position:absolute;top:18px;right:18px}.auth-wrap{position:relative}

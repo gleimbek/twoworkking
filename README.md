@@ -12,6 +12,7 @@ Aplicación web progresiva (PWA) para que dos personas compartan proyectos, suba
 - Comentarios sincronizados en tiempo real.
 - Diseño adaptable a celular, tablet y laptop.
 - PWA instalable desde el navegador.
+- Bilingüe: inglés (idioma por defecto) y español, con selector EN | ES. Manual en PDF en los dos idiomas (`public/manual-twoworkking-en.pdf` y `public/manual-twoworkking.pdf`).
 
 ## Requisitos
 

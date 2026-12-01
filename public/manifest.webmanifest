@@ -1,7 +1,7 @@
 {
   "name": "TwoWorkking",
   "short_name": "TwoWorkking",
-  "description": "Espacio compartido para revisar, corregir y mejorar contenidos.",
+  "description": "Shared space to review, correct and improve content. / Espacio compartido para revisar, corregir y mejorar contenidos.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
