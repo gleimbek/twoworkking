@@ -6,7 +6,7 @@ import { RichText, FormatToolbar, renderInline } from './richtext'
 import { announce, unlockAudio, soundPref, requestNotifications, notificationsSupported } from './notify'
 import type { Project, Comment, ProjectFile, InstructionCheck } from './lib'
 import {
-  ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, CheckCircle2, ChevronRight, Pencil, CircleHelp, CloudUpload, Download, ExternalLink, File, Globe,
+  ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, CheckCircle2, ChevronLeft, ChevronRight, Pencil, CircleHelp, CloudUpload, Download, ExternalLink, File, Globe,
   FileImage, FileText, Film, FolderPlus, Link2, LogOut, MessageSquare, Plus,
   RefreshCw, RotateCcw, Send, ShieldCheck, Trash2, Users, X
 } from 'lucide-react'
@@ -61,6 +61,10 @@ export default function App() {
   const commentRef = useRef<HTMLTextAreaElement | null>(null)
   const newInstrRef = useRef<HTMLTextAreaElement | null>(null)
   const [toast, setToast] = useState('')
+  // Vista previa de imágenes: URLs firmadas (el bucket es privado) y la imagen ampliada.
+  const [thumbs, setThumbs] = useState<Record<string, { url: string; at: number }>>({})
+  const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set())
+  const [preview, setPreview] = useState<ProjectFile | null>(null)
   const [soundOn, setSoundOn] = useState(soundPref.get())
   const [notifPerm, setNotifPerm] = useState<NotificationPermission>(
     notificationsSupported() ? Notification.permission : 'denied'
@@ -798,6 +802,61 @@ export default function App() {
     setTimeout(() => URL.revokeObjectURL(url), 60_000)
   }
 
+  const isImage = (f: ProjectFile) => Boolean(f.mime_type?.startsWith('image/'))
+  const markBroken = (id: string) => setBrokenImages(prev => new Set(prev).add(id))
+
+  // Pide (o renueva) las URLs firmadas de las imágenes. Duran 1 hora; se renuevan a los 50 min.
+  useEffect(() => {
+    const client = supabase
+    if (!client) return
+    const now = Date.now()
+    const missing = files.filter(f => isImage(f) && (!thumbs[f.id] || now - thumbs[f.id].at > 50 * 60 * 1000))
+    if (!missing.length) return
+
+    let cancelled = false
+    const idByPath = new Map(missing.map(f => [f.storage_path, f.id]))
+    client.storage
+      .from('project-files')
+      .createSignedUrls(missing.map(f => f.storage_path), 3600)
+      .then(({ data }) => {
+        if (cancelled || !data) return
+        setThumbs(prev => {
+          const next = { ...prev }
+          data.forEach(d => {
+            const id = d.path ? idByPath.get(d.path) : undefined
+            if (id && d.signedUrl) next[id] = { url: d.signedUrl, at: Date.now() }
+          })
+          return next
+        })
+      })
+    return () => { cancelled = true }
+  }, [files])
+
+  const imageFiles = files.filter(isImage)
+
+  function stepPreview(dir: -1 | 1) {
+    if (!preview || imageFiles.length < 2) return
+    const i = imageFiles.findIndex(f => f.id === preview.id)
+    setPreview(imageFiles[(i + dir + imageFiles.length) % imageFiles.length])
+  }
+
+  // Teclado en la vista ampliada: Esc cierra, flechas cambian de imagen.
+  useEffect(() => {
+    if (!preview) return
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setPreview(null)
+      if (e.key === 'ArrowLeft') stepPreview(-1)
+      if (e.key === 'ArrowRight') stepPreview(1)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [preview, files])
+
+  // Si la imagen abierta se borra (también desde el otro dispositivo), se cierra la vista.
+  useEffect(() => {
+    if (preview && !files.some(f => f.id === preview.id)) setPreview(null)
+  }, [files, preview])
+
   async function deleteFile(file: ProjectFile) {
     if (!supabase) return
     if (!window.confirm(`¿Eliminar "${file.name}"? Se borrará para ambos participantes.`)) return
@@ -1326,9 +1385,21 @@ export default function App() {
                 <div className="file-list">
                   {files.map(f => (
                     <div className="file-row" key={f.id}>
-                      <div className="file-icon">{fileIcon(f.mime_type)}</div>
+                      {isImage(f) && thumbs[f.id] && !brokenImages.has(f.id) ? (
+                        <button className="file-thumb" title="Ver imagen" onClick={() => setPreview(f)}>
+                          <img src={thumbs[f.id].url} alt="" loading="lazy" onError={() => markBroken(f.id)} />
+                        </button>
+                      ) : (
+                        <div className="file-icon">{fileIcon(f.mime_type)}</div>
+                      )}
                       <div className="file-meta">
-                        <strong>{f.name}</strong>
+                        {isImage(f) ? (
+                          <button className="file-name-link" onClick={() => setPreview(f)} title="Ver imagen">
+                            {f.name}
+                          </button>
+                        ) : (
+                          <strong>{f.name}</strong>
+                        )}
                         <span>
                           {formatSize(f.size)} · {new Date(f.created_at).toLocaleString()}
                         </span>
@@ -1438,6 +1509,60 @@ export default function App() {
           </section>
         )}
       </main>
+
+      {preview && (
+        <div
+          className="lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Vista previa de ${preview.name}`}
+          onMouseDown={e => { if (e.target === e.currentTarget) setPreview(null) }}
+        >
+          <div className="lightbox-bar">
+            <div className="lightbox-title">
+              <strong>{preview.name}</strong>
+              <span>
+                {formatSize(preview.size)}
+                {imageFiles.length > 1 && ` · ${imageFiles.findIndex(f => f.id === preview.id) + 1} de ${imageFiles.length}`}
+              </span>
+            </div>
+            <button className="lightbox-btn" title="Descargar a la computadora" onClick={() => downloadFile(preview)}>
+              <Download size={18} />
+            </button>
+            <button className="lightbox-btn" title="Cerrar (Esc)" onClick={() => setPreview(null)}>
+              <X size={20} />
+            </button>
+          </div>
+
+          {imageFiles.length > 1 && (
+            <button className="lightbox-nav prev" title="Anterior (←)" onClick={() => stepPreview(-1)}>
+              <ChevronLeft size={26} />
+            </button>
+          )}
+
+          {brokenImages.has(preview.id) ? (
+            <div className="lightbox-message">
+              Esta imagen no se puede mostrar en el navegador (por ejemplo, fotos HEIC del iPhone).
+              Descárgala para verla.
+            </div>
+          ) : thumbs[preview.id] ? (
+            <img
+              className="lightbox-img"
+              src={thumbs[preview.id].url}
+              alt={preview.name}
+              onError={() => markBroken(preview.id)}
+            />
+          ) : (
+            <div className="lightbox-message">Cargando imagen…</div>
+          )}
+
+          {imageFiles.length > 1 && (
+            <button className="lightbox-nav next" title="Siguiente (→)" onClick={() => stepPreview(1)}>
+              <ChevronRight size={26} />
+            </button>
+          )}
+        </div>
+      )}
 
       {toast && (
         <div className="toast" role="status" onClick={() => setToast('')}>
