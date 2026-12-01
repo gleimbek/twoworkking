@@ -1,5 +1,6 @@
 import type { ReactNode, RefObject } from 'react'
 import { Bold, Code, Italic, Link2, List, Strikethrough } from 'lucide-react'
+import { L } from './i18n'
 
 /*
   Formato de texto ligero (estilo Markdown) para instrucciones y observaciones:
@@ -116,9 +117,9 @@ export function FormatToolbar({
   const addLink = () => {
     const el = target.current
     if (!el) return
-    const url = window.prompt('Dirección del enlace (https://...)', 'https://')
+    const url = window.prompt(L('Link address (https://...)', 'Dirección del enlace (https://...)'), 'https://')
     if (!url || !/^https?:\/\/\S+$/i.test(url.trim())) return
-    apply(f => wrapSelection(f, '[', `](${url.trim()})`, 'enlace'))
+    apply(f => wrapSelection(f, '[', `](${url.trim()})`, L('link', 'enlace')))
   }
 
   // onMouseDown + preventDefault: el campo no pierde la selección al pulsar el botón.
@@ -136,13 +137,13 @@ export function FormatToolbar({
   )
 
   return (
-    <div className="fmt-toolbar" role="toolbar" aria-label="Formato de texto">
-      {btn('Negrita', <Bold size={14} />, () => apply(el => wrapSelection(el, '**', '**', 'texto')))}
-      {btn('Cursiva', <Italic size={14} />, () => apply(el => wrapSelection(el, '*', '*', 'texto')))}
-      {btn('Tachado', <Strikethrough size={14} />, () => apply(el => wrapSelection(el, '~~', '~~', 'texto')))}
-      {btn('Código', <Code size={14} />, () => apply(el => wrapSelection(el, '`', '`', 'código')))}
-      {btn('Enlace', <Link2 size={14} />, addLink)}
-      {allowList && btn('Lista', <List size={14} />, () => apply(el => prefixLines(el, '- ')))}
+    <div className="fmt-toolbar" role="toolbar" aria-label={L('Text formatting', 'Formato de texto')}>
+      {btn(L('Bold', 'Negrita'), <Bold size={14} />, () => apply(el => wrapSelection(el, '**', '**', L('text', 'texto'))))}
+      {btn(L('Italic', 'Cursiva'), <Italic size={14} />, () => apply(el => wrapSelection(el, '*', '*', L('text', 'texto'))))}
+      {btn(L('Strikethrough', 'Tachado'), <Strikethrough size={14} />, () => apply(el => wrapSelection(el, '~~', '~~', L('text', 'texto'))))}
+      {btn(L('Code', 'Código'), <Code size={14} />, () => apply(el => wrapSelection(el, '`', '`', L('code', 'código'))))}
+      {btn(L('Link', 'Enlace'), <Link2 size={14} />, addLink)}
+      {allowList && btn(L('List', 'Lista'), <List size={14} />, () => apply(el => prefixLines(el, '- ')))}
     </div>
   )
 }

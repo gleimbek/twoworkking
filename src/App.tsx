@@ -3,6 +3,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { supabase, configured, appUrl, inviteUrl, pendingInvite, parseChecklist, checklistToText, splitItemUrl, joinItemUrl } from './lib'
 import { RichText, FormatToolbar, renderInline } from './richtext'
+import { L, getLang, setLang, errText, formatDate, formatDateTime } from './i18n'
+import type { Lang } from './i18n'
 import { announce, unlockAudio, soundPref, requestNotifications, notificationsSupported } from './notify'
 import type { Project, Comment, ProjectFile, InstructionCheck } from './lib'
 import {
@@ -42,7 +44,8 @@ const formatSize = (n: number) =>
 
 const initials = (email = '?') => email.slice(0, 1).toUpperCase()
 
-const MANUAL_URL = `${import.meta.env.BASE_URL}manual-twoworkking.pdf`
+// Manual en el idioma activo: inglés (-en) o español (nombre original).
+const manualUrl = () => `${import.meta.env.BASE_URL}${getLang() === 'en' ? 'manual-twoworkking-en.pdf' : 'manual-twoworkking.pdf'}`
 const STUDIO_URL = 'https://leimbekwebstudio.com'
 const YEAR = new Date().getFullYear()
 
@@ -52,17 +55,42 @@ function StudioCredit({ variant }: { variant: 'in-sidebar' | 'in-auth' }) {
     <div className={`studio-credit ${variant}`}>
       <div className="access-badge">
         <ShieldCheck size={15} />
-        <span>Acceso privado y compartido</span>
+        <span>{L('Private and shared access', 'Acceso privado y compartido')}</span>
       </div>
       <a className="studio-link" href={STUDIO_URL} target="_blank" rel="noreferrer noopener">
-        Una app de <strong>Leimbek Web Studio</strong>
+        {L('An app by', 'Una app de')} <strong>Leimbek Web Studio</strong>
       </a>
-      <small>© {YEAR} Leimbek Web Studio · Todos los derechos reservados</small>
+      <small>© {YEAR} Leimbek Web Studio · {L('All rights reserved', 'Todos los derechos reservados')}</small>
+    </div>
+  )
+}
+
+// Selector de idioma: EN primero, ES después.
+function LangToggle({ lang, onChange }: { lang: Lang; onChange: (l: Lang) => void }) {
+  return (
+    <div className="lang-toggle" role="group" aria-label="Language / Idioma">
+      {(['en', 'es'] as Lang[]).map(l => (
+        <button
+          key={l}
+          type="button"
+          className={lang === l ? 'on' : ''}
+          aria-pressed={lang === l}
+          title={l === 'en' ? 'English' : 'Español'}
+          onClick={() => onChange(l)}
+        >
+          {l.toUpperCase()}
+        </button>
+      ))}
     </div>
   )
 }
 
 export default function App() {
+  const [lang, setLangState] = useState<Lang>(getLang())
+  const changeLang = (l: Lang) => {
+    setLang(l)
+    setLangState(l)
+  }
   const [user, setUser] = useState<SessionUser | null>(null)
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login')
   const [email, setEmail] = useState('')
@@ -165,7 +193,7 @@ export default function App() {
       .eq('user_id', user.id)
 
     if (error) {
-      setNotice(error.message)
+      setNotice(errText(error.message))
       return []
     }
 
@@ -225,7 +253,7 @@ export default function App() {
     ])
 
     if (ce || fe) {
-      setNotice(ce?.message || fe?.message || 'No se pudo cargar el proyecto.')
+      setNotice(ce || fe ? errText(ce?.message || fe?.message) : L('The project could not be loaded.', 'No se pudo cargar el proyecto.'))
     }
 
     setComments(c || [])
@@ -290,7 +318,7 @@ export default function App() {
 
     if (error) {
       setBusy(false)
-      setNotice(`No se pudieron guardar las instrucciones: ${error.message}`)
+      setNotice(`${L('The instructions could not be saved', 'No se pudieron guardar las instrucciones')}: ${errText(error.message)}`)
       return
     }
 
@@ -354,7 +382,7 @@ export default function App() {
 
     if (error) {
       apply(wasChecked)
-      setNotice(`No se pudo guardar la marca: ${error.message}`)
+      setNotice(`${L('The check mark could not be saved', 'No se pudo guardar la marca')}: ${errText(error.message)}`)
     }
   }
 
@@ -374,8 +402,8 @@ export default function App() {
         const c = payload.new as Comment
         setComments(prev => prev.some(x => x.id === c.id) ? prev : [...prev, c])
         if (fromOther(c.user_id)) {
-          setToast('Nueva observación del otro participante')
-          announce('Nueva observación', c.body.slice(0, 140))
+          setToast(L('New comment from the other participant', 'Nueva observación del otro participante'))
+          announce(L('New comment', 'Nueva observación'), c.body.slice(0, 140))
         }
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'comments', filter: `project_id=eq.${projectId}` }, payload => {
@@ -390,8 +418,8 @@ export default function App() {
         const f = payload.new as ProjectFile
         setFiles(prev => prev.some(x => x.id === f.id) ? prev : [f, ...prev])
         if (fromOther(f.user_id)) {
-          setToast(`Nuevo archivo: ${f.name}`)
-          announce('Nuevo archivo', f.name)
+          setToast(`${L('New file', 'Nuevo archivo')}: ${f.name}`)
+          announce(L('New file', 'Nuevo archivo'), f.name)
         }
       })
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'project_files' }, payload => {
@@ -469,10 +497,11 @@ export default function App() {
     setBusy(false)
 
     setAuthMessage(
-      result.error?.message ||
-      (authMode === 'signup'
-        ? 'Cuenta creada. Si está activada la confirmación por correo, revisa tu bandeja.'
-        : 'Sesión iniciada.')
+      result.error
+        ? errText(result.error.message)
+        : authMode === 'signup'
+          ? L('Account created. If email confirmation is on, check your inbox.', 'Cuenta creada. Si está activada la confirmación por correo, revisa tu bandeja.')
+          : L('Signed in.', 'Sesión iniciada.')
     )
   }
 
@@ -501,7 +530,7 @@ export default function App() {
         })
 
       if (memberError) {
-        setNotice(memberError.message)
+        setNotice(errText(memberError.message))
       } else {
         setShowNew(false)
         setProjectTitle('')
@@ -510,7 +539,7 @@ export default function App() {
         openProject(data as Project)
       }
     } else {
-      setNotice(error?.message || 'No se pudo crear el proyecto.')
+      setNotice(error ? errText(error.message) : L('The project could not be created.', 'No se pudo crear el proyecto.'))
     }
 
     setBusy(false)
@@ -530,7 +559,7 @@ export default function App() {
     setBusy(false)
 
     if (error) {
-      setInviteMessage(error.message)
+      setInviteMessage(errText(error.message))
       return
     }
 
@@ -542,12 +571,12 @@ export default function App() {
     try {
       if (navigator.clipboard) {
         await navigator.clipboard.writeText(invitationUrl)
-        setInviteMessage('Enlace de invitación creado y copiado. Compártelo con la otra persona.')
+        setInviteMessage(L('Invitation link created and copied. Share it with the other person.', 'Enlace de invitación creado y copiado. Compártelo con la otra persona.'))
       } else {
-        setInviteMessage('Invitación creada. Pulsa Copiar enlace para compartirla.')
+        setInviteMessage(L('Invitation created. Press Copy link to share it.', 'Invitación creada. Pulsa Copiar enlace para compartirla.'))
       }
     } catch {
-      setInviteMessage('Invitación creada. Pulsa Copiar enlace para compartirla.')
+      setInviteMessage(L('Invitation created. Press Copy link to share it.', 'Invitación creada. Pulsa Copiar enlace para compartirla.'))
     }
   }
 
@@ -567,10 +596,10 @@ export default function App() {
     clearInviteFromUrl()
 
     if (error) {
-      setInviteMessage(error.message)
+      setInviteMessage(errText(error.message))
       setInviteInput(code)
     } else {
-      setInviteMessage('Te has unido al proyecto.')
+      setInviteMessage(L('You joined the project.', 'Te has unido al proyecto.'))
       setInviteInput('')
       await loadProjects()
 
@@ -630,7 +659,10 @@ export default function App() {
     if (!supabase || !user) return
 
     const ok = window.confirm(
-      `¿Eliminar "${project.title}"?\n\nSe borrarán para ambos participantes los archivos, comentarios e invitaciones. Esta acción no se puede deshacer.`
+      L(
+        `Delete "${project.title}"?\n\nIts files, comments and invitations will be deleted for both participants. This cannot be undone.`,
+        `¿Eliminar "${project.title}"?\n\nSe borrarán para ambos participantes los archivos, comentarios e invitaciones. Esta acción no se puede deshacer.`
+      )
     )
     if (!ok) return
 
@@ -651,7 +683,7 @@ export default function App() {
 
       if (storageError) {
         setBusy(false)
-        setNotice(`No se pudieron borrar los archivos: ${storageError.message}`)
+        setNotice(`${L('The files could not be deleted', 'No se pudieron borrar los archivos')}: ${errText(storageError.message)}`)
         return
       }
     }
@@ -718,14 +750,14 @@ export default function App() {
 
   async function deleteComment(c: Comment) {
     if (!supabase) return
-    if (!window.confirm('¿Eliminar este comentario? También desaparecerá para el otro participante.')) return
+    if (!window.confirm(L('Delete this comment? It will also disappear for the other participant.', '¿Eliminar este comentario? También desaparecerá para el otro participante.'))) return
 
     setComments(prev => prev.filter(x => x.id !== c.id))
     const { error } = await supabase.from('comments').delete().eq('id', c.id)
 
     if (error) {
       setComments(prev => [...prev, c].sort((a, b) => a.created_at.localeCompare(b.created_at)))
-      setNotice(`No se pudo eliminar el comentario: ${error.message}`)
+      setNotice(`${L('The comment could not be deleted', 'No se pudo eliminar el comentario')}: ${errText(error.message)}`)
     }
   }
 
@@ -744,7 +776,7 @@ export default function App() {
         .upload(path, file)
 
       if (uploadError) {
-        setNotice(`Error al subir ${file.name}: ${uploadError.message}`)
+        setNotice(`${L('Error uploading', 'Error al subir')} ${file.name}: ${errText(uploadError.message)}`)
         continue
       }
 
@@ -760,7 +792,7 @@ export default function App() {
         })
 
       if (rowError) {
-        setNotice(`Archivo subido, pero no se guardó su registro: ${rowError.message}`)
+        setNotice(`${L('File uploaded, but its record was not saved', 'Archivo subido, pero no se guardó su registro')}: ${errText(rowError.message)}`)
       }
     }
 
@@ -798,7 +830,7 @@ export default function App() {
       .download(file.storage_path)
 
     if (error || !data) {
-      setNotice(`No se pudo descargar ${file.name}: ${error?.message || 'sin datos'}`)
+      setNotice(`${L('Could not download', 'No se pudo descargar')} ${file.name}: ${error ? errText(error.message) : L('no data', 'sin datos')}`)
       return
     }
 
@@ -807,7 +839,7 @@ export default function App() {
         const writable = await handle.createWritable()
         await writable.write(data)
         await writable.close()
-        setToast(`${file.name} guardado`)
+        setToast(`${file.name} ${L('saved', 'guardado')}`)
         return
       } catch { /* si falla, se usa la descarga normal */ }
     }
@@ -879,7 +911,7 @@ export default function App() {
 
   async function deleteFile(file: ProjectFile) {
     if (!supabase) return
-    if (!window.confirm(`¿Eliminar "${file.name}"? Se borrará para ambos participantes.`)) return
+    if (!window.confirm(L(`Delete "${file.name}"? It will be deleted for both participants.`, `¿Eliminar "${file.name}"? Se borrará para ambos participantes.`))) return
 
     setBusy(true)
     setNotice('')
@@ -890,7 +922,7 @@ export default function App() {
 
     if (storageError) {
       setBusy(false)
-      setNotice(`No se pudo eliminar ${file.name}: ${storageError.message}`)
+      setNotice(`${L('Could not delete', 'No se pudo eliminar')} ${file.name}: ${errText(storageError.message)}`)
       return
     }
 
@@ -898,7 +930,7 @@ export default function App() {
     setBusy(false)
 
     if (error) {
-      setNotice(`El archivo se borró, pero no su registro: ${error.message}`)
+      setNotice(`${L('The file was deleted, but not its record', 'El archivo se borró, pero no su registro')}: ${errText(error.message)}`)
       return
     }
 
@@ -940,40 +972,41 @@ export default function App() {
   if (!user) {
     return (
       <main className="auth-wrap">
+        <div className="auth-lang"><LangToggle lang={lang} onChange={changeLang} /></div>
         <div className="brand">
           <div className="brand-mark"><ArrowLeftRight /></div>
           <div>
             <h1>TwoWorkking</h1>
-            <p>Two people. One workspace. Better results.</p>
+            <p>{L('Two people. One workspace. Better results.', 'Dos personas. Un espacio. Mejores resultados.')}</p>
           </div>
         </div>
 
         <section className="auth-card">
-          <div className="eyebrow">ESPACIO DE TRABAJO COLABORATIVO</div>
-          <h2>{authMode === 'login' ? 'Bienvenido de nuevo' : 'Crear cuenta'}</h2>
-          <p className="muted">Accede a tus proyectos compartidos y trabaja en tiempo real.</p>
+          <div className="eyebrow">{L('COLLABORATIVE WORKSPACE', 'ESPACIO DE TRABAJO COLABORATIVO')}</div>
+          <h2>{authMode === 'login' ? L('Welcome back', 'Bienvenido de nuevo') : L('Create account', 'Crear cuenta')}</h2>
+          <p className="muted">{L('Open your shared projects and work in real time.', 'Accede a tus proyectos compartidos y trabaja en tiempo real.')}</p>
 
           {inviteInput && (
             <p className="notice">
-              Te invitaron a un proyecto. Inicia sesión o crea una cuenta y te unirás automáticamente.
+              {L('You were invited to a project. Sign in or create an account and you will join automatically.', 'Te invitaron a un proyecto. Inicia sesión o crea una cuenta y te unirás automáticamente.')}
             </p>
           )}
 
           <form onSubmit={authenticate} className="stack">
             <label>
-              Correo electrónico
+              {L('Email', 'Correo electrónico')}
               <input
                 type="email"
                 autoComplete="email"
                 required
                 value={email}
                 onChange={e => setEmail(e.target.value)}
-                placeholder="tu@correo.com"
+                placeholder={L('you@email.com', 'tu@correo.com')}
               />
             </label>
 
             <label>
-              Contraseña
+              {L('Password', 'Contraseña')}
               <input
                 type="password"
                 autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
@@ -981,23 +1014,23 @@ export default function App() {
                 required
                 value={password}
                 onChange={e => setPassword(e.target.value)}
-                placeholder="Mínimo 6 caracteres"
+                placeholder={L('At least 6 characters', 'Mínimo 6 caracteres')}
               />
             </label>
 
             <button className="primary" disabled={busy}>
               {busy
-                ? 'Procesando…'
+                ? L('Working…', 'Procesando…')
                 : authMode === 'login'
-                  ? 'Iniciar sesión'
-                  : 'Crear cuenta'}
+                  ? L('Sign in', 'Iniciar sesión')
+                  : L('Create account', 'Crear cuenta')}
             </button>
           </form>
 
           {authMessage && <p className="notice">{authMessage}</p>}
 
           <p className="switch-auth">
-            {authMode === 'login' ? '¿Primera vez aquí?' : '¿Ya tienes una cuenta?'}{' '}
+            {authMode === 'login' ? L('First time here?', '¿Primera vez aquí?') : L('Already have an account?', '¿Ya tienes una cuenta?')}{' '}
             <button
               className="text-button"
               onClick={() => {
@@ -1005,13 +1038,13 @@ export default function App() {
                 setAuthMessage('')
               }}
             >
-              {authMode === 'login' ? 'Crear cuenta' : 'Iniciar sesión'}
+              {authMode === 'login' ? L('Create account', 'Crear cuenta') : L('Sign in', 'Iniciar sesión')}
             </button>
           </p>
         </section>
 
         <footer>
-          Privado por invitación · Los dos participantes tienen los mismos permisos
+          {L('Private by invitation · Both participants have the same permissions', 'Privado por invitación · Los dos participantes tienen los mismos permisos')}
         </footer>
         <StudioCredit variant="in-auth" />
       </main>
@@ -1025,7 +1058,7 @@ export default function App() {
           <div className="brand-mark"><ArrowLeftRight /></div>
           <div>
             <h1>TwoWorkking</h1>
-            <p>Workspace compartido</p>
+            <p>{L('Shared workspace', 'Workspace compartido')}</p>
           </div>
         </div>
 
@@ -1033,10 +1066,10 @@ export default function App() {
           <div className="avatar">{initials(user.email)}</div>
           <div className="profile-info">
             <strong>{user.email}</strong>
-            <span>Participante · Acceso completo</span>
+            <span>{L('Participant · Full access', 'Participante · Acceso completo')}</span>
           </div>
           <button
-            title="Cerrar sesión"
+            title={L('Sign out', 'Cerrar sesión')}
             className="icon-button"
             onClick={() => supabase?.auth.signOut()}
           >
@@ -1045,11 +1078,11 @@ export default function App() {
         </div>
 
         <div className="sidebar-heading">
-          <span>TUS PROYECTOS</span>
+          <span>{L('YOUR PROJECTS', 'TUS PROYECTOS')}</span>
           <button
             className="icon-button"
             onClick={() => setShowNew(true)}
-            title="Nuevo proyecto"
+            title={L('New project', 'Nuevo proyecto')}
           >
             <Plus size={18} />
           </button>
@@ -1070,7 +1103,7 @@ export default function App() {
 
           {!activeProjects.length && (
             <p className="empty-small">
-              {completedProjects.length ? 'No tienes proyectos en curso.' : 'Todavía no tienes proyectos.'}
+              {completedProjects.length ? L('No projects in progress.', 'No tienes proyectos en curso.') : L('You have no projects yet.', 'Todavía no tienes proyectos.')}
             </p>
           )}
         </div>
@@ -1078,7 +1111,7 @@ export default function App() {
         {completedProjects.length > 0 && (
           <>
             <div className="sidebar-heading">
-              <span>TERMINADOS</span>
+              <span>{L('FINISHED', 'TERMINADOS')}</span>
             </div>
             <div className="project-list">
               {completedProjects.map(p => (
@@ -1097,7 +1130,7 @@ export default function App() {
         )}
 
         <button className="outline full" onClick={() => setShowNew(true)}>
-          <FolderPlus size={17} /> Crear proyecto
+          <FolderPlus size={17} /> {L('Create project', 'Crear proyecto')}
         </button>
 
 
@@ -1108,35 +1141,36 @@ export default function App() {
         <header className="topbar">
           <div>
             <span className="live-dot" />
-            <span>Sincronización en tiempo real</span>
+            <span>{L('Real-time sync', 'Sincronización en tiempo real')}</span>
           </div>
 
           <div className="top-actions">
+            <LangToggle lang={lang} onChange={changeLang} />
             {installPrompt && (
               <button className="secondary small" onClick={installApp}>
-                Instalar aplicación
+                {L('Install app', 'Instalar aplicación')}
               </button>
             )}
             {notifPerm === 'default' && (
               <button className="secondary small" onClick={enableNotifications}>
-                Activar notificaciones
+                {L('Turn on notifications', 'Activar notificaciones')}
               </button>
             )}
             <button
               className={`icon-button sound-toggle ${soundOn ? 'on' : ''}`}
-              title={soundOn ? 'Sonido de avisos activado (clic para silenciar)' : 'Sonido de avisos silenciado (clic para activar)'}
-              aria-label={soundOn ? 'Silenciar avisos' : 'Activar sonido de avisos'}
+              title={soundOn ? L('Alert sound on (click to mute)', 'Sonido de avisos activado (clic para silenciar)') : L('Alert sound muted (click to turn on)', 'Sonido de avisos silenciado (clic para activar)')}
+              aria-label={soundOn ? L('Mute alerts', 'Silenciar avisos') : L('Turn on alert sound', 'Activar sonido de avisos')}
               onClick={toggleSound}
             >
               {soundOn ? <Bell size={18} /> : <BellOff size={18} />}
             </button>
             <a
               className="icon-button help"
-              href={MANUAL_URL}
+              href={manualUrl()}
               target="_blank"
               rel="noopener"
-              title="Manual de uso (PDF)"
-              aria-label="Abrir el manual de uso en PDF"
+              title={L('User guide (PDF)', 'Manual de uso (PDF)')}
+              aria-label={L('Open the user guide in PDF', 'Abrir el manual de uso en PDF')}
             >
               <CircleHelp size={18} />
             </a>
@@ -1146,19 +1180,21 @@ export default function App() {
         {!active ? (
           <section className="welcome">
             <div className="welcome-icon"><Users size={30} /></div>
-            <div className="eyebrow">COLABORACIÓN SIN BARRERAS</div>
+            <div className="eyebrow">{L('COLLABORATION WITHOUT BARRIERS', 'COLABORACIÓN SIN BARRERAS')}</div>
             <h2>
-              Un espacio para crear,<br />
-              <span>revisar y mejorar juntos.</span>
+              {L('A space to create,', 'Un espacio para crear,')}<br />
+              <span>{L('review and improve together.', 'revisar y mejorar juntos.')}</span>
             </h2>
             <p>
-              Suban archivos, compartan instrucciones y conviertan cada observación
-              en una mejora. Los dos participantes tienen las mismas capacidades.
+              {L(
+                'Upload files, share instructions and turn every comment into an improvement. Both participants can do the same things.',
+                'Suban archivos, compartan instrucciones y conviertan cada observación en una mejora. Los dos participantes tienen las mismas capacidades.'
+              )}
             </p>
 
             <div className="welcome-actions">
               <button className="primary" onClick={() => setShowNew(true)}>
-                <Plus size={18} /> Crear proyecto
+                <Plus size={18} /> {L('Create project', 'Crear proyecto')}
               </button>
             </div>
 
@@ -1167,37 +1203,37 @@ export default function App() {
             <div className="feature-row">
               <div>
                 <CloudUpload />
-                <strong>Compartir archivos</strong>
-                <span>Documentos, imágenes y videos</span>
+                <strong>{L('Share files', 'Compartir archivos')}</strong>
+                <span>{L('Documents, images and videos', 'Documentos, imágenes y videos')}</span>
               </div>
               <div>
                 <MessageSquare />
-                <strong>Comentar en vivo</strong>
-                <span>Observaciones sincronizadas</span>
+                <strong>{L('Comment live', 'Comentar en vivo')}</strong>
+                <span>{L('Synced comments', 'Observaciones sincronizadas')}</span>
               </div>
               <div>
                 <RefreshCw />
-                <strong>Mejorar juntos</strong>
-                <span>Historial y seguimiento</span>
+                <strong>{L('Improve together', 'Mejorar juntos')}</strong>
+                <span>{L('History and follow-up', 'Historial y seguimiento')}</span>
               </div>
             </div>
           </section>
         ) : (
           <section className="workspace">
             <div className="workspace-head">
-              <button className="back-button" onClick={closeProject} title="Cerrar el proyecto y volver a la lista">
-                <ArrowLeftRight size={16} /> Proyectos
+              <button className="back-button" onClick={closeProject} title={L('Close the project and go back to the list', 'Cerrar el proyecto y volver a la lista')}>
+                <ArrowLeftRight size={16} /> {L('Projects', 'Proyectos')}
               </button>
 
               <div className="project-title-row">
                 <div>
                   <div className="eyebrow">
-                    {active.status === 'completed' ? 'PROYECTO TERMINADO' : 'ESPACIO COMPARTIDO'}
+                    {active.status === 'completed' ? L('FINISHED PROJECT', 'PROYECTO TERMINADO') : L('SHARED SPACE', 'ESPACIO COMPARTIDO')}
                   </div>
                   <h2>{active.title}</h2>
                   {active.status === 'completed' && active.completed_at && (
                     <span className="completed-badge">
-                      <CheckCircle2 size={13} /> Terminado el {new Date(active.completed_at).toLocaleDateString()}
+                      <CheckCircle2 size={13} /> {L('Finished on', 'Terminado el')} {formatDate(active.completed_at)}
                     </span>
                   )}
                 </div>
@@ -1205,7 +1241,7 @@ export default function App() {
                 <div className="project-actions">
                   {active.status !== 'completed' && (
                     <button className="secondary" onClick={makeInvite} disabled={busy}>
-                      <Users size={17} /> Invitar participante
+                      <Users size={17} /> {L('Invite participant', 'Invitar participante')}
                     </button>
                   )}
 
@@ -1215,7 +1251,7 @@ export default function App() {
                       onClick={() => setProjectStatus(active, 'active')}
                       disabled={busy}
                     >
-                      <RotateCcw size={17} /> Reabrir
+                      <RotateCcw size={17} /> {L('Reopen', 'Reabrir')}
                     </button>
                   ) : (
                     <button
@@ -1223,7 +1259,7 @@ export default function App() {
                       onClick={() => setProjectStatus(active, 'completed')}
                       disabled={busy}
                     >
-                      <CheckCircle2 size={17} /> Marcar como terminado
+                      <CheckCircle2 size={17} /> {L('Mark as finished', 'Marcar como terminado')}
                     </button>
                   )}
 
@@ -1232,9 +1268,9 @@ export default function App() {
                       className="danger"
                       onClick={() => deleteProject(active)}
                       disabled={busy}
-                      title="Solo quien creó el proyecto puede eliminarlo"
+                      title={L('Only the person who created the project can delete it', 'Solo quien creó el proyecto puede eliminarlo')}
                     >
-                      <Trash2 size={17} /> Eliminar
+                      <Trash2 size={17} /> {L('Delete', 'Eliminar')}
                     </button>
                   )}
                 </div>
@@ -1244,10 +1280,10 @@ export default function App() {
                 <div className="instructions-icon"><FileText size={19} /></div>
                 <div className="instructions-body">
                   <div className="instructions-head">
-                    <strong>Instrucciones de revisión</strong>
+                    <strong>{L('Review instructions', 'Instrucciones de revisión')}</strong>
                     {!editingInstr && (
                       <button className="text-button" onClick={startEditInstructions}>
-                        <Pencil size={13} /> {checklist.length ? 'Editar' : 'Agregar'}
+                        <Pencil size={13} /> {checklist.length ? L('Edit', 'Editar') : L('Add', 'Agregar')}
                       </button>
                     )}
                   </div>
@@ -1265,7 +1301,7 @@ export default function App() {
                           <input
                             value={d.text}
                             autoFocus={!d.text}
-                            placeholder="Escribe el punto a revisar"
+                            placeholder={L('Write the item to review', 'Escribe el punto a revisar')}
                             onFocus={e => {
                               instrFieldRef.current = e.currentTarget
                               setInstrFocusId(d.id)
@@ -1280,18 +1316,18 @@ export default function App() {
                           />
                           <button
                             className={`icon-button ${d.url ? 'has-url' : ''}`}
-                            title={d.url ? 'Editar dirección del sitio' : 'Agregar dirección del sitio a revisar'}
+                            title={d.url ? L('Edit site address', 'Editar dirección del sitio') : L('Add the address of the site to review', 'Agregar dirección del sitio a revisar')}
                             onClick={() => toggleDraftUrl(d.id)}
                           >
                             <Globe size={15} />
                           </button>
-                          <button className="icon-button" title="Subir" disabled={i === 0} onClick={() => moveDraft(i, -1)}>
+                          <button className="icon-button" title={L('Move up', 'Subir')} disabled={i === 0} onClick={() => moveDraft(i, -1)}>
                             <ArrowUp size={15} />
                           </button>
-                          <button className="icon-button" title="Bajar" disabled={i === draftItems.length - 1} onClick={() => moveDraft(i, 1)}>
+                          <button className="icon-button" title={L('Move down', 'Bajar')} disabled={i === draftItems.length - 1} onClick={() => moveDraft(i, 1)}>
                             <ArrowDown size={15} />
                           </button>
-                          <button className="icon-button remove" title="Borrar punto" onClick={() => removeDraft(d.id)}>
+                          <button className="icon-button remove" title={L('Delete item', 'Borrar punto')} onClick={() => removeDraft(d.id)}>
                             <Trash2 size={15} />
                           </button>
                         </div>
@@ -1303,11 +1339,11 @@ export default function App() {
                               inputMode="url"
                               value={d.url}
                               autoFocus={d.showUrl && !d.url}
-                              placeholder="https://sitio-a-revisar.com/pagina"
+                              placeholder={L('https://site-to-review.com/page', 'https://sitio-a-revisar.com/pagina')}
                               onChange={e => updateDraftUrl(d.id, e.target.value)}
                             />
                             {d.url && (
-                              <button className="icon-button remove" title="Quitar dirección" onClick={() => {
+                              <button className="icon-button remove" title={L('Remove address', 'Quitar dirección')} onClick={() => {
                                 updateDraftUrl(d.id, '')
                                 toggleDraftUrl(d.id)
                               }}>
@@ -1320,22 +1356,22 @@ export default function App() {
                       ))}
 
                       <button className="text-button add-item" onClick={() => addDraft(draftItems.length)}>
-                        <Plus size={14} /> Agregar punto
+                        <Plus size={14} /> {L('Add item', 'Agregar punto')}
                       </button>
 
                       <div className="instr-actions">
                         <button className="secondary small" onClick={() => setEditingInstr(false)} disabled={busy}>
-                          Cancelar
+                          {L('Cancel', 'Cancelar')}
                         </button>
                         <button className="primary small" onClick={saveInstructions} disabled={busy}>
-                          {busy ? 'Guardando…' : 'Guardar instrucciones'}
+                          {busy ? L('Saving…', 'Guardando…') : L('Save instructions', 'Guardar instrucciones')}
                         </button>
                       </div>
                     </div>
                   ) : checklist.length ? (
                     <>
                       <span className="checklist-progress">
-                        {checklist.filter(i => checks.has(i)).length} de {checklist.length} revisados
+                        {checklist.filter(i => checks.has(i)).length} {L('of', 'de')} {checklist.length} {L('reviewed', 'revisados')}
                       </span>
                       <ul className="checklist">
                         {checklist.map(item => {
@@ -1361,7 +1397,7 @@ export default function App() {
                       </ul>
                     </>
                   ) : (
-                    <p>No se han añadido instrucciones para este proyecto.</p>
+                    <p>{L('No instructions have been added to this project.', 'No se han añadido instrucciones para este proyecto.')}</p>
                   )}
                 </div>
               </div>
@@ -1377,13 +1413,13 @@ export default function App() {
 
                         try {
                           await navigator.clipboard.writeText(invitationUrl)
-                          setInviteMessage('Enlace copiado. Ya puedes compartirlo.')
+                          setInviteMessage(L('Link copied. You can share it now.', 'Enlace copiado. Ya puedes compartirlo.'))
                         } catch {
-                          setInviteMessage(`Copia este enlace: ${invitationUrl}`)
+                          setInviteMessage(`${L('Copy this link', 'Copia este enlace')}: ${invitationUrl}`)
                         }
                       }}
                     >
-                      Copiar enlace
+                      {L('Copy link', 'Copiar enlace')}
                     </button>
                   )}
                 </div>
@@ -1394,12 +1430,12 @@ export default function App() {
               <section className="panel">
                 <div className="panel-head">
                   <div>
-                    <h3>Archivos compartidos</h3>
-                    <p>{files.length} elemento(s) · visibles para ambos</p>
+                    <h3>{L('Shared files', 'Archivos compartidos')}</h3>
+                    <p>{files.length} {L('item(s) · visible to both', 'elemento(s) · visibles para ambos')}</p>
                   </div>
 
                   <label className="upload-button">
-                    <CloudUpload size={17} /> Subir archivos
+                    <CloudUpload size={17} /> {L('Upload files', 'Subir archivos')}
                     <input
                       type="file"
                       multiple
@@ -1412,7 +1448,7 @@ export default function App() {
                   {files.map(f => (
                     <div className="file-row" key={f.id}>
                       {isImage(f) && thumbs[f.id] && !brokenImages.has(f.id) ? (
-                        <button className="file-thumb" title="Ver imagen" onClick={() => setPreview(f)}>
+                        <button className="file-thumb" title={L('View image', 'Ver imagen')} onClick={() => setPreview(f)}>
                           <img src={thumbs[f.id].url} alt="" loading="lazy" onError={() => markBroken(f.id)} />
                         </button>
                       ) : (
@@ -1420,26 +1456,26 @@ export default function App() {
                       )}
                       <div className="file-meta">
                         {isImage(f) ? (
-                          <button className="file-name-link" onClick={() => setPreview(f)} title="Ver imagen">
+                          <button className="file-name-link" onClick={() => setPreview(f)} title={L('View image', 'Ver imagen')}>
                             {f.name}
                           </button>
                         ) : (
                           <strong>{f.name}</strong>
                         )}
                         <span>
-                          {formatSize(f.size)} · {new Date(f.created_at).toLocaleString()}
+                          {formatSize(f.size)} · {formatDateTime(f.created_at)}
                         </span>
                       </div>
                       <button
                         className="icon-button"
-                        title="Descargar a la computadora"
+                        title={L('Download to your computer', 'Descargar a la computadora')}
                         onClick={() => downloadFile(f)}
                       >
                         <Download size={18} />
                       </button>
                       <button
                         className="icon-button file-delete"
-                        title="Eliminar archivo"
+                        title={L('Delete file', 'Eliminar archivo')}
                         onClick={() => deleteFile(f)}
                         disabled={busy}
                       >
@@ -1451,9 +1487,9 @@ export default function App() {
                   {!files.length && (
                     <div className="empty-state">
                       <CloudUpload size={28} />
-                      <strong>Aún no hay archivos</strong>
+                      <strong>{L('No files yet', 'Aún no hay archivos')}</strong>
                       <span>
-                        Sube documentos, imágenes, videos u otros materiales para revisarlos.
+                        {L('Upload documents, images, videos or other materials to review them.', 'Sube documentos, imágenes, videos u otros materiales para revisarlos.')}
                       </span>
                     </div>
                   )}
@@ -1463,11 +1499,11 @@ export default function App() {
               <section className="panel comments-panel">
                 <div className="panel-head">
                   <div>
-                    <h3>Observaciones</h3>
-                    <p>{comments.length} comentario(s) · actualización en vivo</p>
+                    <h3>{L('Comments', 'Observaciones')}</h3>
+                    <p>{comments.length} {L('comment(s) · live updates', 'comentario(s) · actualización en vivo')}</p>
                   </div>
                   <span className="live-pill">
-                    <span className="live-dot" /> En vivo
+                    <span className="live-dot" /> {L('Live', 'En vivo')}
                   </span>
                 </div>
 
@@ -1483,12 +1519,12 @@ export default function App() {
 
                       <div className="comment-body">
                         <div className="comment-by">
-                          <strong>{c.user_id === user.id ? 'Tú' : 'Participante'}</strong>
-                          <time>{new Date(c.created_at).toLocaleString()}</time>
+                          <strong>{c.user_id === user.id ? L('You', 'Tú') : L('Participant', 'Participante')}</strong>
+                          <time>{formatDateTime(c.created_at)}</time>
                           {c.user_id === user.id && (
                             <button
                               className="icon-button comment-delete"
-                              title="Eliminar comentario"
+                              title={L('Delete comment', 'Eliminar comentario')}
                               onClick={() => deleteComment(c)}
                             >
                               <Trash2 size={13} />
@@ -1503,8 +1539,8 @@ export default function App() {
                   {!comments.length && (
                     <div className="empty-state compact-empty">
                       <MessageSquare size={25} />
-                      <strong>Inicien la conversación</strong>
-                      <span>Las observaciones de ambos aparecerán aquí.</span>
+                      <strong>{L('Start the conversation', 'Inicien la conversación')}</strong>
+                      <span>{L('Comments from both of you will appear here.', 'Las observaciones de ambos aparecerán aquí.')}</span>
                     </div>
                   )}
                 </div>
@@ -1516,15 +1552,15 @@ export default function App() {
                     value={comment}
                     onChange={e => setComment(e.target.value)}
                     onKeyDown={onCommentKeyDown}
-                    placeholder="Escribe una observación, corrección o propuesta…"
+                    placeholder={L('Write a comment, correction or proposal…', 'Escribe una observación, corrección o propuesta…')}
                     rows={3}
                   />
                   <div>
                     <span>
-                      Enter para enviar · Shift + Enter para nueva línea
+                      {L('Enter to send · Shift + Enter for a new line', 'Enter para enviar · Shift + Enter para nueva línea')}
                     </span>
                     <button className="primary send" disabled={!comment.trim()}>
-                      <Send size={16} /> Enviar
+                      <Send size={16} /> {L('Send', 'Enviar')}
                     </button>
                   </div>
                 </form>
@@ -1541,7 +1577,7 @@ export default function App() {
           className="lightbox"
           role="dialog"
           aria-modal="true"
-          aria-label={`Vista previa de ${preview.name}`}
+          aria-label={`${L('Preview of', 'Vista previa de')} ${preview.name}`}
           onMouseDown={e => { if (e.target === e.currentTarget) setPreview(null) }}
         >
           <div className="lightbox-bar">
@@ -1549,27 +1585,29 @@ export default function App() {
               <strong>{preview.name}</strong>
               <span>
                 {formatSize(preview.size)}
-                {imageFiles.length > 1 && ` · ${imageFiles.findIndex(f => f.id === preview.id) + 1} de ${imageFiles.length}`}
+                {imageFiles.length > 1 && ` · ${imageFiles.findIndex(f => f.id === preview.id) + 1} ${L('of', 'de')} ${imageFiles.length}`}
               </span>
             </div>
-            <button className="lightbox-btn" title="Descargar a la computadora" onClick={() => downloadFile(preview)}>
+            <button className="lightbox-btn" title={L('Download to your computer', 'Descargar a la computadora')} onClick={() => downloadFile(preview)}>
               <Download size={18} />
             </button>
-            <button className="lightbox-btn" title="Cerrar (Esc)" onClick={() => setPreview(null)}>
+            <button className="lightbox-btn" title={L('Close (Esc)', 'Cerrar (Esc)')} onClick={() => setPreview(null)}>
               <X size={20} />
             </button>
           </div>
 
           {imageFiles.length > 1 && (
-            <button className="lightbox-nav prev" title="Anterior (←)" onClick={() => stepPreview(-1)}>
+            <button className="lightbox-nav prev" title={L('Previous (←)', 'Anterior (←)')} onClick={() => stepPreview(-1)}>
               <ChevronLeft size={26} />
             </button>
           )}
 
           {brokenImages.has(preview.id) ? (
             <div className="lightbox-message">
-              Esta imagen no se puede mostrar en el navegador (por ejemplo, fotos HEIC del iPhone).
-              Descárgala para verla.
+              {L(
+                'This image cannot be shown in the browser (for example, HEIC photos from an iPhone). Download it to view it.',
+                'Esta imagen no se puede mostrar en el navegador (por ejemplo, fotos HEIC del iPhone). Descárgala para verla.'
+              )}
             </div>
           ) : thumbs[preview.id] ? (
             <img
@@ -1579,11 +1617,11 @@ export default function App() {
               onError={() => markBroken(preview.id)}
             />
           ) : (
-            <div className="lightbox-message">Cargando imagen…</div>
+            <div className="lightbox-message">{L('Loading image…', 'Cargando imagen…')}</div>
           )}
 
           {imageFiles.length > 1 && (
-            <button className="lightbox-nav next" title="Siguiente (→)" onClick={() => stepPreview(1)}>
+            <button className="lightbox-nav next" title={L('Next (→)', 'Siguiente (→)')} onClick={() => stepPreview(1)}>
               <ChevronRight size={26} />
             </button>
           )}
@@ -1606,8 +1644,8 @@ export default function App() {
           <section className="modal">
             <div className="modal-head">
               <div>
-                <div className="eyebrow">NUEVO ESPACIO DE TRABAJO</div>
-                <h2>Crear proyecto</h2>
+                <div className="eyebrow">{L('NEW WORKSPACE', 'NUEVO ESPACIO DE TRABAJO')}</div>
+                <h2>{L('Create project', 'Crear proyecto')}</h2>
               </div>
               <button className="icon-button" onClick={() => setShowNew(false)}>
                 <X />
@@ -1616,31 +1654,31 @@ export default function App() {
 
             <form onSubmit={createProject} className="stack">
               <label>
-                Nombre del proyecto
+                {L('Project name', 'Nombre del proyecto')}
                 <input
                   required
                   autoFocus
                   value={projectTitle}
                   onChange={e => setProjectTitle(e.target.value)}
-                  placeholder="Ej. Revisión de sitio web"
+                  placeholder={L('E.g. Website review', 'Ej. Revisión de sitio web')}
                 />
               </label>
 
               <label>
-                Instrucciones de revisión
+                {L('Review instructions', 'Instrucciones de revisión')}
                 <FormatToolbar target={newInstrRef} onChange={setInstructions} />
                 <textarea
                   ref={newInstrRef}
                   rows={4}
                   value={instructions}
                   onChange={e => setInstructions(e.target.value)}
-                  placeholder={'Escribe un punto por línea para verlos como checklist:\nRevisar ortografía\nComprobar enlaces\nValidar en celular'}
+                  placeholder={L('Write one item per line to see them as a checklist:\nCheck spelling\nTest links\nCheck on mobile', 'Escribe un punto por línea para verlos como checklist:\nRevisar ortografía\nComprobar enlaces\nValidar en celular')}
                 />
-                <small className="field-hint">Cada línea será un punto de la lista de verificación. Después podrás editarlos.</small>
+                <small className="field-hint">{L('Each line becomes a checklist item. You can edit them later.', 'Cada línea será un punto de la lista de verificación. Después podrás editarlos.')}</small>
               </label>
 
               <button className="primary" disabled={busy}>
-                {busy ? 'Creando…' : 'Crear proyecto compartido'}
+                {busy ? L('Creating…', 'Creando…') : L('Create shared project', 'Crear proyecto compartido')}
               </button>
             </form>
           </section>
@@ -1657,44 +1695,45 @@ function SetupScreen() {
         <div className="brand-mark"><ArrowLeftRight /></div>
         <div>
           <h1>TwoWorkking</h1>
-          <p>Two people. One workspace. Better results.</p>
+          <p>{L('Two people. One workspace. Better results.', 'Dos personas. Un espacio. Mejores resultados.')}</p>
         </div>
       </div>
 
       <section className="auth-card setup-card">
         <div className="welcome-icon"><ShieldCheck /></div>
-        <h2>Conecta tu espacio de trabajo</h2>
+        <h2>{L('Connect your workspace', 'Conecta tu espacio de trabajo')}</h2>
         <p className="muted">
-          La aplicación está lista. Para activar cuentas, archivos y sincronización
-          entre dispositivos, configura un proyecto gratuito de Supabase.
+          {L(
+            'The app is ready. To turn on accounts, files and sync between devices, set up a free Supabase project.',
+            'La aplicación está lista. Para activar cuentas, archivos y sincronización entre dispositivos, configura un proyecto gratuito de Supabase.'
+          )}
         </p>
 
         <ol>
           <li>
-            Crea un proyecto en{' '}
+            {L('Create a project at', 'Crea un proyecto en')}{' '}
             <a href="https://supabase.com" target="_blank" rel="noreferrer">
               supabase.com
             </a>.
           </li>
           <li>
-            En el SQL Editor, ejecuta el contenido de{' '}
-            <code>supabase/schema.sql</code> incluido en este repositorio.
+            {L('In the SQL Editor, run the contents of', 'En el SQL Editor, ejecuta el contenido de')}{' '}
+            <code>supabase/schema.sql</code> {L('included in this repository.', 'incluido en este repositorio.')}
           </li>
           <li>
-            Crea un bucket de almacenamiento ejecutando también el SQL del archivo.
+            {L('That same SQL file also creates the storage bucket.', 'Crea un bucket de almacenamiento ejecutando también el SQL del archivo.')}
           </li>
           <li>
-            Copia la URL del proyecto y la clave anon/public en un archivo{' '}
-            <code>.env</code>, siguiendo <code>.env.example</code>.
+            {L('Copy the project URL and the anon/public key into a', 'Copia la URL del proyecto y la clave anon/public en un archivo')}{' '}
+            <code>.env</code> {L('file, following', 'siguiendo')} <code>.env.example</code>.
           </li>
           <li>
-            Reinicia la aplicación con <code>npm run dev</code>.
+            {L('Restart the app with', 'Reinicia la aplicación con')} <code>npm run dev</code>.
           </li>
         </ol>
 
         <div className="notice">
-          No pongas nunca la clave service_role en el navegador. Usa únicamente
-          la clave anon/public.
+          {L('Never put the service_role key in the browser. Use only the anon/public key.', 'No pongas nunca la clave service_role en el navegador. Usa únicamente la clave anon/public.')}
         </div>
       </section>
     </main>
