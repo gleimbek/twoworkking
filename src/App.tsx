@@ -42,6 +42,26 @@ const formatSize = (n: number) =>
 
 const initials = (email = '?') => email.slice(0, 1).toUpperCase()
 
+const MANUAL_URL = `${import.meta.env.BASE_URL}manual-twoworkking.pdf`
+const STUDIO_URL = 'https://leimbekwebstudio.com'
+const YEAR = new Date().getFullYear()
+
+// Crédito de la empresa: barra lateral y pantalla de inicio de sesión.
+function StudioCredit({ variant }: { variant: 'in-sidebar' | 'in-auth' }) {
+  return (
+    <div className={`studio-credit ${variant}`}>
+      <div className="access-badge">
+        <ShieldCheck size={15} />
+        <span>Acceso privado y compartido</span>
+      </div>
+      <a className="studio-link" href={STUDIO_URL} target="_blank" rel="noreferrer noopener">
+        Una app de <strong>Leimbek Web Studio</strong>
+      </a>
+      <small>© {YEAR} Leimbek Web Studio · Todos los derechos reservados</small>
+    </div>
+  )
+}
+
 export default function App() {
   const [user, setUser] = useState<SessionUser | null>(null)
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login')
@@ -993,6 +1013,7 @@ export default function App() {
         <footer>
           Privado por invitación · Los dos participantes tienen los mismos permisos
         </footer>
+        <StudioCredit variant="in-auth" />
       </main>
     )
   }
@@ -1080,9 +1101,7 @@ export default function App() {
         </button>
 
 
-        <div className="sidebar-foot">
-          <ShieldCheck size={15} /> Acceso privado y compartido
-        </div>
+        <StudioCredit variant="in-sidebar" />
       </aside>
 
       <main className="main-area">
@@ -1111,9 +1130,16 @@ export default function App() {
             >
               {soundOn ? <Bell size={18} /> : <BellOff size={18} />}
             </button>
-            <button className="icon-button help" title="Ayuda">
+            <a
+              className="icon-button help"
+              href={MANUAL_URL}
+              target="_blank"
+              rel="noopener"
+              title="Manual de uso (PDF)"
+              aria-label="Abrir el manual de uso en PDF"
+            >
               <CircleHelp size={18} />
-            </button>
+            </a>
           </div>
         </header>
 
