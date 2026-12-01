@@ -92,7 +92,8 @@ create policy "members read files" on public.project_files for select to authent
 drop policy if exists "members add files" on public.project_files;
 create policy "members add files" on public.project_files for insert to authenticated with check (public.is_project_member(project_id) and user_id = auth.uid());
 drop policy if exists "authors delete files" on public.project_files;
-create policy "authors delete files" on public.project_files for delete to authenticated using (user_id = auth.uid() and public.is_project_member(project_id));
+drop policy if exists "members delete files" on public.project_files;
+create policy "members delete files" on public.project_files for delete to authenticated using (public.is_project_member(project_id));
 
 -- Invitar: el creador de un proyecto genera un código de un solo uso (válido 7 días).
 create or replace function public.create_project_invite(p_project_id uuid)
@@ -195,3 +196,8 @@ exception when duplicate_object then null;
 when others then
   if sqlerrm not like '%already member%' then raise; end if;
 end $$;
+
+-- Cualquiera de los dos participantes puede borrar archivos del proyecto.
+drop policy if exists "project members can delete files" on storage.objects;
+create policy "project members can delete files" on storage.objects for delete to authenticated
+using (bucket_id = 'project-files' and public.is_project_member(((storage.foldername(name))[1])::uuid));

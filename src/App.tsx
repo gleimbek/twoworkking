@@ -1,24 +1,29 @@
 
-import { useEffect, useMemo, useState } from 'react'
-import type { FormEvent } from 'react'
-import { supabase, configured, appUrl, inviteUrl, pendingInvite, parseChecklist, checklistToText } from './lib'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { FormEvent, KeyboardEvent } from 'react'
+import { supabase, configured, appUrl, inviteUrl, pendingInvite, parseChecklist, checklistToText, splitItemUrl, joinItemUrl } from './lib'
+import { RichText, FormatToolbar, renderInline } from './richtext'
+import { announce, unlockAudio, soundPref, requestNotifications, notificationsSupported } from './notify'
 import type { Project, Comment, ProjectFile, InstructionCheck } from './lib'
 import {
-  ArrowDown, ArrowLeftRight, ArrowUp, CheckCircle2, ChevronRight, Pencil, CircleHelp, CloudUpload, Download, File,
+  ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, CheckCircle2, ChevronRight, Pencil, CircleHelp, CloudUpload, Download, ExternalLink, File, Globe,
   FileImage, FileText, Film, FolderPlus, Link2, LogOut, MessageSquare, Plus,
   RefreshCw, RotateCcw, Send, ShieldCheck, Trash2, Users, X
 } from 'lucide-react'
 
-// Acepta un código suelto, "?invite=código" o el enlace completo.
-function extractInviteCode(raw: string) {
-  const value = raw.trim()
-  try {
-    return new URL(value).searchParams.get('invite') || ''
-  } catch {
-    const query = value.startsWith('?') ? value.slice(1) : value
-    return new URLSearchParams(query).get('invite') || (value.includes('=') ? '' : value)
-  }
+// Recuerda el proyecto abierto para volver a él al regresar a la app o recargar.
+const ACTIVE_KEY = 'twoworkking:active-project'
+const activeMemory = {
+  get: () => { try { return localStorage.getItem(ACTIVE_KEY) || '' } catch { return '' } },
+  set: (id: string) => { try { localStorage.setItem(ACTIVE_KEY, id) } catch { /* sin almacenamiento */ } },
+  clear: () => { try { localStorage.removeItem(ACTIVE_KEY) } catch { /* sin almacenamiento */ } }
 }
+
+const hostname = (url: string) => {
+  try { return new URL(url).hostname.replace(/^www\./, '') } catch { return url }
+}
+
+type DraftItem = { id: string; text: string; url: string; showUrl: boolean; original?: string }
 
 // Quita ?invite= de la barra de direcciones sin recargar.
 function clearInviteFromUrl() {
@@ -50,7 +55,17 @@ export default function App() {
   const [checks, setChecks] = useState<Set<string>>(new Set())
   const [editingInstr, setEditingInstr] = useState(false)
   // original = texto del punto antes de editar, para conservar su marca si se reescribe
-  const [draftItems, setDraftItems] = useState<{ id: string; text: string; original?: string }[]>([])
+  const [draftItems, setDraftItems] = useState<DraftItem[]>([])
+  const instrFieldRef = useRef<HTMLInputElement | null>(null)
+  const [instrFocusId, setInstrFocusId] = useState('')
+  const commentRef = useRef<HTMLTextAreaElement | null>(null)
+  const newInstrRef = useRef<HTMLTextAreaElement | null>(null)
+  const [toast, setToast] = useState('')
+  const [soundOn, setSoundOn] = useState(soundPref.get())
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission>(
+    notificationsSupported() ? Notification.permission : 'denied'
+  )
+  const userIdRef = useRef('')
   const [comment, setComment] = useState('')
   const [projectTitle, setProjectTitle] = useState('')
   const [instructions, setInstructions] = useState('')
@@ -83,54 +98,85 @@ export default function App() {
       )
     })
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(
-        session?.user
-          ? { id: session.user.id, email: session.user.email }
-          : null
-      )
-      setActive(null)
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      const next = session?.user
+        ? { id: session.user.id, email: session.user.email }
+        : null
+
+      // Renovar el token o volver a la pestaña no debe sacarte del proyecto abierto:
+      // solo se reinicia la vista cuando cambia la persona o se cierra la sesión.
+      setUser(prev => (prev?.id === next?.id ? prev : next))
+      if (event === 'SIGNED_OUT') {
+        activeMemory.clear()
+        setActive(null)
+      }
     })
 
     return () => listener.subscription.unsubscribe()
   }, [])
 
   useEffect(() => {
-    if (user) loadProjects()
-    else {
+    userIdRef.current = user?.id || ''
+    if (user) {
+      loadProjects().then(rows => {
+        // Reabre el proyecto que estaba abierto (salvo que se esté aceptando una invitación).
+        const savedId = activeMemory.get()
+        const saved = rows.find(p => p.id === savedId)
+        if (saved && !pendingInvite.get()) openProject(saved)
+      })
+    } else {
       setProjects([])
       setActive(null)
     }
   }, [user?.id])
 
-  async function loadProjects() {
-    if (!supabase) return
+  async function loadProjects(): Promise<Project[]> {
+    if (!supabase || !user) return []
 
+    // Solo mis membresías: cada miembro puede ver la fila del otro participante,
+    // y sin este filtro el proyecto compartido aparecía dos veces.
     const { data, error } = await supabase
       .from('project_members')
       .select('project:projects(id,title,instructions,created_at,created_by,status,completed_at)')
+      .eq('user_id', user.id)
 
     if (error) {
       setNotice(error.message)
-      return
+      return []
     }
 
     const rows = (data || [])
       .map((r: any) => r.project)
       .filter(Boolean) as Project[]
 
-    rows.sort((a, b) => b.created_at.localeCompare(a.created_at))
-    setProjects(rows)
+    const unique = Array.from(new Map(rows.map(p => [p.id, p])).values())
+    unique.sort((a, b) => b.created_at.localeCompare(a.created_at))
+    setProjects(unique)
+    return unique
+  }
+
+  function closeProject() {
+    activeMemory.clear()
+    setActive(null)
   }
 
   async function openProject(project: Project) {
     if (!supabase) return
 
+    activeMemory.set(project.id)
     setActive(project)
     setNotice('')
 
     setChecks(new Set())
     setEditingInstr(false)
+
+    await loadProjectData(project.id)
+  }
+
+  // Trae comentarios, archivos y marcas del proyecto (también al volver a la app,
+  // por si llegaron cambios mientras la conexión en vivo estaba dormida).
+  async function loadProjectData(projectId: string) {
+    if (!supabase) return
 
     const [
       { data: c, error: ce },
@@ -140,18 +186,18 @@ export default function App() {
       supabase
         .from('comments')
         .select('*')
-        .eq('project_id', project.id)
+        .eq('project_id', projectId)
         .order('created_at'),
       supabase
         .from('project_files')
         .select('*')
-        .eq('project_id', project.id)
+        .eq('project_id', projectId)
         .order('created_at', { ascending: false }),
       // Si aún no existe la tabla (migración 003 sin ejecutar), la checklist queda sin marcas.
       supabase
         .from('instruction_checks')
         .select('item')
-        .eq('project_id', project.id)
+        .eq('project_id', projectId)
     ])
 
     if (ce || fe) {
@@ -166,8 +212,11 @@ export default function App() {
   function startEditInstructions() {
     setDraftItems(
       checklist.length
-        ? checklist.map(text => ({ id: crypto.randomUUID(), text, original: text }))
-        : [{ id: crypto.randomUUID(), text: '' }]
+        ? checklist.map(item => {
+            const { text, url } = splitItemUrl(item)
+            return { id: crypto.randomUUID(), text, url, showUrl: Boolean(url), original: item }
+          })
+        : [{ id: crypto.randomUUID(), text: '', url: '', showUrl: false }]
     )
     setEditingInstr(true)
   }
@@ -175,11 +224,17 @@ export default function App() {
   const updateDraft = (id: string, text: string) =>
     setDraftItems(prev => prev.map(d => d.id === id ? { ...d, text } : d))
 
+  const updateDraftUrl = (id: string, url: string) =>
+    setDraftItems(prev => prev.map(d => d.id === id ? { ...d, url } : d))
+
+  const toggleDraftUrl = (id: string) =>
+    setDraftItems(prev => prev.map(d => d.id === id ? { ...d, showUrl: !d.showUrl || Boolean(d.url) } : d))
+
   const removeDraft = (id: string) =>
     setDraftItems(prev => prev.filter(d => d.id !== id))
 
   const addDraft = (at: number) =>
-    setDraftItems(prev => [...prev.slice(0, at), { id: crypto.randomUUID(), text: '' }, ...prev.slice(at)])
+    setDraftItems(prev => [...prev.slice(0, at), { id: crypto.randomUUID(), text: '', url: '', showUrl: false }, ...prev.slice(at)])
 
   const moveDraft = (index: number, dir: -1 | 1) =>
     setDraftItems(prev => {
@@ -194,8 +249,8 @@ export default function App() {
     if (!supabase || !user || !active) return
 
     const cleaned = draftItems
-      .map(d => ({ ...d, text: d.text.trim() }))
-      .filter(d => d.text)
+      .filter(d => d.text.trim())
+      .map(d => ({ ...d, text: joinItemUrl(d.text, d.url) }))
     const items = Array.from(new Set(cleaned.map(d => d.text)))
     const text = checklistToText(items)
 
@@ -282,104 +337,91 @@ export default function App() {
   useEffect(() => {
     const client = supabase
     if (!client || !active) return
+    const projectId = active.id
+    const fromOther = (uid?: string) => Boolean(uid) && uid !== userIdRef.current
 
+    // Nombre único por apertura: Supabase reutiliza un canal con el mismo nombre si el
+    // anterior aún no termina de cerrarse, y añadirle escuchas a ese canal lanza un error.
+    // Los borrados (DELETE) van sin filtro porque Supabase no permite filtrarlos; solo
+    // traen la clave del registro y se aplican si coincide con algo de este proyecto.
     const channel = client
-      .channel(`project-${active.id}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'comments',
-          filter: `project_id=eq.${active.id}`
-        },
-        payload => {
-          if (payload.eventType === 'INSERT') {
-            setComments(prev =>
-              prev.some(c => c.id === (payload.new as Comment).id)
-                ? prev
-                : [...prev, payload.new as Comment]
-            )
-          }
-
-          if (payload.eventType === 'UPDATE') {
-            setComments(prev =>
-              prev.map(c =>
-                c.id === (payload.new as Comment).id
-                  ? payload.new as Comment
-                  : c
-              )
-            )
-          }
-
-          if (payload.eventType === 'DELETE') {
-            setComments(prev =>
-              prev.filter(c => c.id !== (payload.old as Comment).id)
-            )
-          }
+      .channel(`project-${projectId}-${crypto.randomUUID()}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'comments', filter: `project_id=eq.${projectId}` }, payload => {
+        const c = payload.new as Comment
+        setComments(prev => prev.some(x => x.id === c.id) ? prev : [...prev, c])
+        if (fromOther(c.user_id)) {
+          setToast('Nueva observación del otro participante')
+          announce('Nueva observación', c.body.slice(0, 140))
         }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'project_files',
-          filter: `project_id=eq.${active.id}`
-        },
-        payload => {
-          if (payload.eventType === 'INSERT') {
-            setFiles(prev =>
-              prev.some(f => f.id === (payload.new as ProjectFile).id)
-                ? prev
-                : [payload.new as ProjectFile, ...prev]
-            )
-          }
-
-          if (payload.eventType === 'DELETE') {
-            setFiles(prev =>
-              prev.filter(f => f.id !== (payload.old as ProjectFile).id)
-            )
-          }
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'comments', filter: `project_id=eq.${projectId}` }, payload => {
+        const c = payload.new as Comment
+        setComments(prev => prev.map(x => x.id === c.id ? c : x))
+      })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'comments' }, payload => {
+        const id = (payload.old as { id?: string }).id
+        setComments(prev => prev.filter(x => x.id !== id))
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'project_files', filter: `project_id=eq.${projectId}` }, payload => {
+        const f = payload.new as ProjectFile
+        setFiles(prev => prev.some(x => x.id === f.id) ? prev : [f, ...prev])
+        if (fromOther(f.user_id)) {
+          setToast(`Nuevo archivo: ${f.name}`)
+          announce('Nuevo archivo', f.name)
         }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'projects',
-          filter: `id=eq.${active.id}`
-        },
-        payload => {
-          const updated = payload.new as Project
-          setActive(prev => prev && prev.id === updated.id ? { ...prev, ...updated } : prev)
-          setProjects(prev => prev.map(p => p.id === updated.id ? { ...p, ...updated } : p))
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'instruction_checks',
-          filter: `project_id=eq.${active.id}`
-        },
-        payload => {
-          setChecks(prev => {
-            const next = new Set(prev)
-            if (payload.eventType === 'INSERT') next.add((payload.new as InstructionCheck).item)
-            if (payload.eventType === 'DELETE') next.delete((payload.old as InstructionCheck).item)
-            return next
-          })
-        }
-      )
+      })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'project_files' }, payload => {
+        const id = (payload.old as { id?: string }).id
+        setFiles(prev => prev.filter(x => x.id !== id))
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'projects', filter: `id=eq.${projectId}` }, payload => {
+        const updated = payload.new as Project
+        setActive(prev => prev && prev.id === updated.id ? { ...prev, ...updated } : prev)
+        setProjects(prev => prev.map(p => p.id === updated.id ? { ...p, ...updated } : p))
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'instruction_checks', filter: `project_id=eq.${projectId}` }, payload => {
+        const item = (payload.new as InstructionCheck).item
+        setChecks(prev => new Set(prev).add(item))
+      })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'instruction_checks' }, payload => {
+        const old = payload.old as Partial<InstructionCheck>
+        if (old.project_id !== projectId || !old.item) return
+        setChecks(prev => {
+          const next = new Set(prev)
+          next.delete(old.item!)
+          return next
+        })
+      })
       .subscribe()
 
+    // Al volver a la app, se recargan los datos por si la conexión estuvo dormida.
+    const onVisible = () => {
+      if (!document.hidden) loadProjectData(projectId)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+
     return () => {
+      document.removeEventListener('visibilitychange', onVisible)
       client.removeChannel(channel)
     }
   }, [active?.id])
+
+  // El navegador solo permite sonido después de un clic o tecla del usuario.
+  useEffect(() => {
+    const unlock = () => unlockAudio()
+    window.addEventListener('pointerdown', unlock, { once: true })
+    window.addEventListener('keydown', unlock, { once: true })
+    return () => {
+      window.removeEventListener('pointerdown', unlock)
+      window.removeEventListener('keydown', unlock)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(''), 4500)
+    return () => clearTimeout(t)
+  }, [toast])
 
   async function authenticate(e: FormEvent) {
     e.preventDefault()
@@ -515,18 +557,6 @@ export default function App() {
     }
   }
 
-  async function joinInvite(e: FormEvent) {
-    e.preventDefault()
-
-    const code = extractInviteCode(inviteInput)
-    if (!code) {
-      setInviteMessage('No se encontró un código válido en el enlace.')
-      return
-    }
-
-    await joinWithCode(code)
-  }
-
   // Al abrir un enlace de invitación, guarda el código para usarlo después del login.
   useEffect(() => {
     const code = new URLSearchParams(window.location.search).get('invite')
@@ -614,7 +644,7 @@ export default function App() {
       return
     }
 
-    setActive(null)
+    closeProject()
     setInviteCode('')
     setInviteMessage('')
     await loadProjects()
@@ -651,6 +681,27 @@ export default function App() {
           ? prev
           : [...prev, data as Comment]
       )
+    }
+  }
+
+  // Enter envía; Shift + Enter hace un salto de línea.
+  function onCommentKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault()
+      e.currentTarget.form?.requestSubmit()
+    }
+  }
+
+  async function deleteComment(c: Comment) {
+    if (!supabase) return
+    if (!window.confirm('¿Eliminar este comentario? También desaparecerá para el otro participante.')) return
+
+    setComments(prev => prev.filter(x => x.id !== c.id))
+    const { error } = await supabase.from('comments').delete().eq('id', c.id)
+
+    if (error) {
+      setComments(prev => [...prev, c].sort((a, b) => a.created_at.localeCompare(b.created_at)))
+      setNotice(`No se pudo eliminar el comentario: ${error.message}`)
     }
   }
 
@@ -699,19 +750,91 @@ export default function App() {
     setBusy(false)
   }
 
+  // Descarga el archivo a la computadora. En Chrome/Edge de escritorio pregunta dónde
+  // guardarlo; en los demás navegadores va a la carpeta de descargas.
   async function downloadFile(file: ProjectFile) {
     if (!supabase) return
+    setNotice('')
+
+    // El selector debe abrirse antes de esperar la descarga: el navegador solo lo
+    // permite justo después del clic.
+    let handle: any = null
+    const picker = (window as any).showSaveFilePicker
+    if (typeof picker === 'function') {
+      try {
+        handle = await picker({ suggestedName: file.name })
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return // la persona canceló
+        handle = null
+      }
+    }
 
     const { data, error } = await supabase.storage
       .from('project-files')
-      .createSignedUrl(file.storage_path, 60)
+      .download(file.storage_path)
 
-    if (error) {
-      setNotice(error.message)
+    if (error || !data) {
+      setNotice(`No se pudo descargar ${file.name}: ${error?.message || 'sin datos'}`)
       return
     }
 
-    window.open(data.signedUrl, '_blank', 'noopener,noreferrer')
+    if (handle) {
+      try {
+        const writable = await handle.createWritable()
+        await writable.write(data)
+        await writable.close()
+        setToast(`${file.name} guardado`)
+        return
+      } catch { /* si falla, se usa la descarga normal */ }
+    }
+
+    const url = URL.createObjectURL(data)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = file.name
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  }
+
+  async function deleteFile(file: ProjectFile) {
+    if (!supabase) return
+    if (!window.confirm(`¿Eliminar "${file.name}"? Se borrará para ambos participantes.`)) return
+
+    setBusy(true)
+    setNotice('')
+
+    const { error: storageError } = await supabase.storage
+      .from('project-files')
+      .remove([file.storage_path])
+
+    if (storageError) {
+      setBusy(false)
+      setNotice(`No se pudo eliminar ${file.name}: ${storageError.message}`)
+      return
+    }
+
+    const { error } = await supabase.from('project_files').delete().eq('id', file.id)
+    setBusy(false)
+
+    if (error) {
+      setNotice(`El archivo se borró, pero no su registro: ${error.message}`)
+      return
+    }
+
+    setFiles(prev => prev.filter(f => f.id !== file.id))
+  }
+
+  async function toggleSound() {
+    const next = !soundOn
+    setSoundOn(next)
+    soundPref.set(next)
+    unlockAudio()
+  }
+
+  async function enableNotifications() {
+    setNotifPerm(await requestNotifications())
   }
 
   async function installApp() {
@@ -897,20 +1020,6 @@ export default function App() {
           <FolderPlus size={17} /> Crear proyecto
         </button>
 
-        <form className="join-box" onSubmit={joinInvite}>
-          <strong><Link2 size={16} /> Unirse con invitación</strong>
-          <input
-            id="invite-input"
-            value={inviteInput}
-            onChange={e => setInviteInput(e.target.value)}
-            placeholder="Pega el código o enlace"
-            required
-          />
-          <button className="secondary full" disabled={busy}>
-            Unirme al proyecto
-          </button>
-          {inviteMessage && <small>{inviteMessage}</small>}
-        </form>
 
         <div className="sidebar-foot">
           <ShieldCheck size={15} /> Acceso privado y compartido
@@ -930,6 +1039,19 @@ export default function App() {
                 Instalar aplicación
               </button>
             )}
+            {notifPerm === 'default' && (
+              <button className="secondary small" onClick={enableNotifications}>
+                Activar notificaciones
+              </button>
+            )}
+            <button
+              className={`icon-button sound-toggle ${soundOn ? 'on' : ''}`}
+              title={soundOn ? 'Sonido de avisos activado (clic para silenciar)' : 'Sonido de avisos silenciado (clic para activar)'}
+              aria-label={soundOn ? 'Silenciar avisos' : 'Activar sonido de avisos'}
+              onClick={toggleSound}
+            >
+              {soundOn ? <Bell size={18} /> : <BellOff size={18} />}
+            </button>
             <button className="icon-button help" title="Ayuda">
               <CircleHelp size={18} />
             </button>
@@ -953,13 +1075,9 @@ export default function App() {
               <button className="primary" onClick={() => setShowNew(true)}>
                 <Plus size={18} /> Crear proyecto
               </button>
-              <button
-                className="outline"
-                onClick={() => document.getElementById('invite-input')?.focus()}
-              >
-                <Link2 size={17} /> Tengo una invitación
-              </button>
             </div>
+
+            {inviteMessage && <div className="notice">{inviteMessage}</div>}
 
             <div className="feature-row">
               <div>
@@ -982,7 +1100,7 @@ export default function App() {
         ) : (
           <section className="workspace">
             <div className="workspace-head">
-              <button className="back-button" onClick={() => setActive(null)}>
+              <button className="back-button" onClick={closeProject} title="Cerrar el proyecto y volver a la lista">
                 <ArrowLeftRight size={16} /> Proyectos
               </button>
 
@@ -1051,13 +1169,22 @@ export default function App() {
 
                   {editingInstr ? (
                     <div className="instr-editor">
+                      <FormatToolbar
+                        target={instrFieldRef}
+                        onChange={value => instrFocusId && updateDraft(instrFocusId, value)}
+                      />
                       {draftItems.map((d, i) => (
-                        <div className="instr-row" key={d.id}>
+                        <div className="instr-item" key={d.id}>
+                        <div className="instr-row">
                           <span className="instr-num">{i + 1}</span>
                           <input
                             value={d.text}
                             autoFocus={!d.text}
                             placeholder="Escribe el punto a revisar"
+                            onFocus={e => {
+                              instrFieldRef.current = e.currentTarget
+                              setInstrFocusId(d.id)
+                            }}
                             onChange={e => updateDraft(d.id, e.target.value)}
                             onKeyDown={e => {
                               if (e.key === 'Enter') {
@@ -1066,6 +1193,13 @@ export default function App() {
                               }
                             }}
                           />
+                          <button
+                            className={`icon-button ${d.url ? 'has-url' : ''}`}
+                            title={d.url ? 'Editar dirección del sitio' : 'Agregar dirección del sitio a revisar'}
+                            onClick={() => toggleDraftUrl(d.id)}
+                          >
+                            <Globe size={15} />
+                          </button>
                           <button className="icon-button" title="Subir" disabled={i === 0} onClick={() => moveDraft(i, -1)}>
                             <ArrowUp size={15} />
                           </button>
@@ -1075,6 +1209,28 @@ export default function App() {
                           <button className="icon-button remove" title="Borrar punto" onClick={() => removeDraft(d.id)}>
                             <Trash2 size={15} />
                           </button>
+                        </div>
+                        {(d.showUrl || d.url) && (
+                          <div className="instr-url">
+                            <Globe size={13} />
+                            <input
+                              type="url"
+                              inputMode="url"
+                              value={d.url}
+                              autoFocus={d.showUrl && !d.url}
+                              placeholder="https://sitio-a-revisar.com/pagina"
+                              onChange={e => updateDraftUrl(d.id, e.target.value)}
+                            />
+                            {d.url && (
+                              <button className="icon-button remove" title="Quitar dirección" onClick={() => {
+                                updateDraftUrl(d.id, '')
+                                toggleDraftUrl(d.id)
+                              }}>
+                                <X size={14} />
+                              </button>
+                            )}
+                          </div>
+                        )}
                         </div>
                       ))}
 
@@ -1097,18 +1253,26 @@ export default function App() {
                         {checklist.filter(i => checks.has(i)).length} de {checklist.length} revisados
                       </span>
                       <ul className="checklist">
-                        {checklist.map(item => (
-                          <li key={item}>
-                            <label className={checks.has(item) ? 'done' : ''}>
-                              <input
-                                type="checkbox"
-                                checked={checks.has(item)}
-                                onChange={() => toggleCheck(item)}
-                              />
-                              <span>{item}</span>
-                            </label>
-                          </li>
-                        ))}
+                        {checklist.map(item => {
+                          const { text, url } = splitItemUrl(item)
+                          return (
+                            <li key={item}>
+                              <label className={checks.has(item) ? 'done' : ''}>
+                                <input
+                                  type="checkbox"
+                                  checked={checks.has(item)}
+                                  onChange={() => toggleCheck(item)}
+                                />
+                                <span>{renderInline(text, item)}</span>
+                              </label>
+                              {url && (
+                                <a className="item-link" href={url} target="_blank" rel="noreferrer noopener" title={url}>
+                                  <Globe size={12} /> {hostname(url)} <ExternalLink size={11} />
+                                </a>
+                              )}
+                            </li>
+                          )
+                        })}
                       </ul>
                     </>
                   ) : (
@@ -1171,10 +1335,18 @@ export default function App() {
                       </div>
                       <button
                         className="icon-button"
-                        title="Descargar"
+                        title="Descargar a la computadora"
                         onClick={() => downloadFile(f)}
                       >
                         <Download size={18} />
+                      </button>
+                      <button
+                        className="icon-button file-delete"
+                        title="Eliminar archivo"
+                        onClick={() => deleteFile(f)}
+                        disabled={busy}
+                      >
+                        <Trash2 size={17} />
                       </button>
                     </div>
                   ))}
@@ -1216,8 +1388,17 @@ export default function App() {
                         <div className="comment-by">
                           <strong>{c.user_id === user.id ? 'Tú' : 'Participante'}</strong>
                           <time>{new Date(c.created_at).toLocaleString()}</time>
+                          {c.user_id === user.id && (
+                            <button
+                              className="icon-button comment-delete"
+                              title="Eliminar comentario"
+                              onClick={() => deleteComment(c)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
                         </div>
-                        <p>{c.body}</p>
+                        <RichText text={c.body} />
                       </div>
                     </article>
                   ))}
@@ -1232,15 +1413,18 @@ export default function App() {
                 </div>
 
                 <form className="comment-form" onSubmit={sendComment}>
+                  <FormatToolbar target={commentRef} onChange={setComment} allowList />
                   <textarea
+                    ref={commentRef}
                     value={comment}
                     onChange={e => setComment(e.target.value)}
+                    onKeyDown={onCommentKeyDown}
                     placeholder="Escribe una observación, corrección o propuesta…"
                     rows={3}
                   />
                   <div>
                     <span>
-                      Tu comentario será visible inmediatamente para el otro participante.
+                      Enter para enviar · Shift + Enter para nueva línea
                     </span>
                     <button className="primary send" disabled={!comment.trim()}>
                       <Send size={16} /> Enviar
@@ -1254,6 +1438,12 @@ export default function App() {
           </section>
         )}
       </main>
+
+      {toast && (
+        <div className="toast" role="status" onClick={() => setToast('')}>
+          <Bell size={15} /> {toast}
+        </div>
+      )}
 
       {showNew && (
         <div
@@ -1287,7 +1477,9 @@ export default function App() {
 
               <label>
                 Instrucciones de revisión
+                <FormatToolbar target={newInstrRef} onChange={setInstructions} />
                 <textarea
+                  ref={newInstrRef}
                   rows={4}
                   value={instructions}
                   onChange={e => setInstructions(e.target.value)}
