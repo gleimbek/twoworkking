@@ -40,7 +40,10 @@ const ERRORS: [string, string][] = [
   ['User already registered', 'Ese correo ya tiene una cuenta'],
   ['Email not confirmed', 'Confirma tu correo antes de iniciar sesión'],
   ['Password should be at least 6 characters', 'La contraseña debe tener al menos 6 caracteres'],
-  ['Failed to fetch', 'No hay conexión con el servidor. Revisa tu internet']
+  ['Failed to fetch', 'No hay conexión con el servidor. Revisa tu internet'],
+  ['You can only add someone you already share a project with', 'Solo puedes agregar a alguien con quien ya compartes un proyecto'],
+  ['Sign in to create a project', 'Inicia sesión para crear un proyecto'],
+  ['The project needs a name', 'El proyecto necesita un nombre']
 ]
 
 export function errText(message?: string) {
