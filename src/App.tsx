@@ -25,6 +25,15 @@ const hostname = (url: string) => {
   try { return new URL(url).hostname.replace(/^www\./, '') } catch { return url }
 }
 
+// Última persona elegida al crear un proyecto ('none' = solo yo).
+const PARTNER_KEY = 'twoworkking:partner'
+const partnerMemory = {
+  get: () => { try { return localStorage.getItem(PARTNER_KEY) || '' } catch { return '' } },
+  set: (v: string) => { try { localStorage.setItem(PARTNER_KEY, v) } catch { /* sin almacenamiento */ } }
+}
+
+type Partner = { user_id: string; email: string }
+
 type DraftItem = { id: string; text: string; url: string; showUrl: boolean; original?: string }
 
 // Quita ?invite= de la barra de direcciones sin recargar.
@@ -122,6 +131,9 @@ export default function App() {
   const [projectTitle, setProjectTitle] = useState('')
   const [instructions, setInstructions] = useState('')
   const [showNew, setShowNew] = useState(false)
+  // Personas con las que ya compartes proyectos: se pueden agregar al crear uno nuevo.
+  const [partners, setPartners] = useState<Partner[]>([])
+  const [partnerId, setPartnerId] = useState('')
   const [inviteCode, setInviteCode] = useState('')
   const [inviteInput, setInviteInput] = useState('')
   const [inviteMessage, setInviteMessage] = useState('')
@@ -180,6 +192,49 @@ export default function App() {
       setProjects([])
       setActive(null)
     }
+  }, [user?.id])
+
+  async function loadPartners() {
+    if (!supabase || !user) return
+    const { data, error } = await supabase.rpc('list_partners')
+    // Sin la migración 005 la función no existe: se sigue usando la invitación por enlace.
+    if (error || !data) {
+      setPartners([])
+      setPartnerId('')
+      return
+    }
+    const list = (data as Partner[]).filter(x => x.user_id !== user.id)
+    setPartners(list)
+    const saved = partnerMemory.get()
+    setPartnerId(prev => {
+      if (prev && list.some(x => x.user_id === prev)) return prev
+      if (saved === 'none') return ''
+      return list.find(x => x.user_id === saved)?.user_id ?? list[0]?.user_id ?? ''
+    })
+  }
+
+  useEffect(() => {
+    if (showNew) loadPartners()
+  }, [showNew])
+
+  // Cuando la otra persona crea un proyecto contigo, aparece al instante en tu lista.
+  useEffect(() => {
+    const client = supabase
+    if (!client || !user) return
+    const me = user.id
+    const channel = client
+      .channel(`members-${me}-${crypto.randomUUID()}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'project_members', filter: `user_id=eq.${me}` }, async payload => {
+        const projectId = (payload.new as { project_id?: string }).project_id
+        const rows = await loadProjects()
+        const added = rows.find(x => x.id === projectId)
+        if (added && added.created_by !== me) {
+          setToast(`${L('You were added to a new project', 'Te agregaron a un proyecto nuevo')}: ${added.title}`)
+          announce(L('New project', 'Proyecto nuevo'), added.title)
+        }
+      })
+      .subscribe()
+    return () => { client.removeChannel(channel) }
   }, [user?.id])
 
   async function loadProjects(): Promise<Project[]> {
@@ -510,39 +565,59 @@ export default function App() {
     if (!supabase || !user || !projectTitle.trim()) return
 
     setBusy(true)
+    setNotice('')
 
-    const { data, error } = await supabase
-      .from('projects')
-      .insert({
-        title: projectTitle.trim(),
-        instructions: instructions.trim(),
-        created_by: user.id
+    let created: Project | null = null
+    let failure = ''
+
+    if (partnerId) {
+      // Crea el proyecto y agrega a la otra persona en un solo paso (migración 005).
+      const { data, error } = await supabase.rpc('create_project_with_partner', {
+        p_title: projectTitle.trim(),
+        p_instructions: instructions.trim(),
+        p_partner: partnerId
       })
-      .select()
-      .single()
-
-    if (!error && data) {
-      const { error: memberError } = await supabase
-        .from('project_members')
-        .insert({
-          project_id: data.id,
-          user_id: user.id
-        })
-
-      if (memberError) {
-        setNotice(errText(memberError.message))
-      } else {
-        setShowNew(false)
-        setProjectTitle('')
-        setInstructions('')
-        await loadProjects()
-        openProject(data as Project)
-      }
+      if (error || !data) failure = error ? errText(error.message) : ''
+      else created = data as Project
     } else {
-      setNotice(error ? errText(error.message) : L('The project could not be created.', 'No se pudo crear el proyecto.'))
+      const { data, error } = await supabase
+        .from('projects')
+        .insert({
+          title: projectTitle.trim(),
+          instructions: instructions.trim(),
+          created_by: user.id
+        })
+        .select()
+        .single()
+
+      if (error || !data) {
+        failure = error ? errText(error.message) : ''
+      } else {
+        const { error: memberError } = await supabase
+          .from('project_members')
+          .insert({ project_id: data.id, user_id: user.id })
+        if (memberError) failure = errText(memberError.message)
+        else created = data as Project
+      }
     }
 
     setBusy(false)
+
+    if (!created) {
+      setNotice(failure || L('The project could not be created.', 'No se pudo crear el proyecto.'))
+      return
+    }
+
+    partnerMemory.set(partnerId || 'none')
+    const partner = partners.find(x => x.user_id === partnerId)
+    setShowNew(false)
+    setProjectTitle('')
+    setInstructions('')
+    await loadProjects()
+    openProject(created)
+    if (partner) {
+      setToast(`${L('Project shared with', 'Proyecto compartido con')} ${partner.email}`)
+    }
   }
 
   async function makeInvite() {
@@ -600,6 +675,7 @@ export default function App() {
       setInviteInput(code)
     } else {
       setInviteMessage(L('You joined the project.', 'Te has unido al proyecto.'))
+      loadPartners()
       setInviteInput('')
       await loadProjects()
 
@@ -1662,6 +1738,25 @@ export default function App() {
                   onChange={e => setProjectTitle(e.target.value)}
                   placeholder={L('E.g. Website review', 'Ej. Revisión de sitio web')}
                 />
+              </label>
+
+              <label>
+                {L('Work with', 'Trabajar con')}
+                {partners.length > 0 ? (
+                  <select value={partnerId} onChange={e => setPartnerId(e.target.value)}>
+                    {partners.map(x => (
+                      <option key={x.user_id} value={x.user_id}>{x.email}</option>
+                    ))}
+                    <option value="">{L('Only me (I will send an invitation later)', 'Solo yo (enviaré una invitación después)')}</option>
+                  </select>
+                ) : null}
+                <small className="field-hint">
+                  {partners.length > 0
+                    ? L('The person you choose is added right away, with no invitation. Only people you have already shared a project with appear here.',
+                        'La persona elegida queda agregada de inmediato, sin invitación. Solo aparecen personas con las que ya compartiste un proyecto.')
+                    : L('The first time you work with someone, create the project and use Invite participant. After that, you can add them here directly.',
+                        'La primera vez que trabajas con alguien, crea el proyecto y usa Invitar participante. Después podrás agregarlo aquí directamente.')}
+                </small>
               </label>
 
               <label>
